@@ -14,7 +14,41 @@ TPS 42 tok/s · TTFT 1.6s · E2E 31 tok/s
 omp plugin install github:DanielBai2005/omp-session-speed
 ```
 
-The plugin has no runtime dependencies and adds no slash commands, tools, configuration items, or independent Tern plugin. Installation is the only setup step.
+The plugin has no runtime dependencies and adds only the `/speed` slash command, with no tools, configuration items, or independent Tern plugin. Installation is the only setup step.
+
+## Display Mode
+
+Use `/speed` to choose which metrics the readout shows:
+
+```text
+/speed all|tps|ttft|e2e
+```
+
+- `/speed all` shows all three metrics (the default).
+- `/speed tps` shows only **Session TPS**.
+- `/speed ttft` shows only **Session TTFT**.
+- `/speed e2e` shows only **End-to-End TPS**.
+- Bare `/speed` cycles `All → TPS → TTFT → E2E → All`.
+
+Arguments are trimmed and matched case-insensitively. Unknown or extra arguments emit a warning naming the invalid input and the valid values (`all`, `tps`, `ttft`, `e2e`) without changing the current Display Mode. A successful switch updates the status immediately without a notification.
+
+Single-metric modes keep the existing labels, units, and value formatting:
+
+```text
+TPS 42 tok/s
+TTFT 1.6s
+E2E 31 tok/s
+```
+
+A missing metric renders as a labeled placeholder:
+
+```text
+TPS —
+TTFT —
+E2E —
+```
+
+The Display Mode is shared by the main session and a focused **Subagent View**, and it is kept across session switches, branching, tree navigation, `/clear`, and compaction. It is held in memory for the current omp process; restarting omp returns to `All`.
 
 ## Composer bar configuration
 
@@ -80,7 +114,7 @@ Only settled **Assistant Responses** are counted. Streaming partial output never
 
 ## When the status updates
 
-The status is recomputed and published on session start, session switch, session branch, session tree navigation, `/clear`, compaction, and after an assistant `message_end` settles. During streaming, no update is published. On session shutdown, the plugin clears its status key and releases any **Subagent Session** subscription.
+The status is recomputed and published on session start, session switch, session branch, session tree navigation, `/clear`, compaction, after an assistant `message_end` settles, and immediately when `/speed` changes the Display Mode. During streaming, no update is published. On session shutdown, the plugin clears its status key and releases any **Subagent Session** subscription.
 
 ### Tern composer bar
 
@@ -101,7 +135,8 @@ Returning to the main session immediately recomputes and restores the main sessi
 - Formula alignment with DeepSeek Harness is at the aggregation-rule level. omp persists `ttft` from provider request start, whereas DeepSeek Harness records time to first token from `step/start`. The plugin uses omp's persisted fields and does not add new provider timing instrumentation.
 - omp's `duration` is the full provider request duration, so `duration - ttft` is the decode window used by **Session TPS**, while **End-to-End TPS** uses the full `duration` and therefore includes TTFT.
 - The plugin relies on omp's persisted session fields. Old or hand-crafted entries that omit timing or usage fields are handled defensively and contribute only the metrics they can support.
-- The plugin adds no slash commands, tools, configuration schema, settings UI, command-line flags, independent Tern plugin, or Workplane cards. Metrics are shown in the composer bar, the ordinary terminal status area, and the focused **Subagent View** only; Workplane subagent cards and lists are not changed.
+- The plugin adds no slash commands other than `/speed`, no tools, configuration schema, settings UI, command-line flags, independent Tern plugin, or Workplane cards. Metrics are shown in the composer bar, the ordinary terminal status area, and the focused **Subagent View** only; Workplane subagent cards and lists are not changed.
+- Display Mode is held in memory for the current omp process and is not persisted across restarts in this version; restarting omp returns to `All`.
 - No per-response metrics, instantaneous streaming rates, cross-session or cross-subagent aggregation, cache-hit percentage, token totals, cost, context usage, or localization are provided. Labels and units are fixed English `TPS`, `TTFT`, and `E2E`.
 - The plugin never edits `composer.bar` or any other setting, and does not read session files to populate a focused **Subagent Session** without a live session.
 

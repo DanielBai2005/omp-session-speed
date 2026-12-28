@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { DISPLAY_MODES, type DisplayMode } from "./src/format";
 import {
 	SessionSpeedPresenter,
 	STATUS_KEY,
@@ -8,11 +9,19 @@ import {
 	type SessionSpeedHost,
 } from "./src/presenter";
 
+const DISPLAY_MODE_DESCRIPTIONS: Record<DisplayMode, string> = {
+	all: "Show all three metrics",
+	tps: "Show only Session TPS",
+	ttft: "Show only Session TTFT",
+	e2e: "Show only End-to-End TPS",
+};
+
 /**
  * omp extension entry point for `omp-session-speed`.
  *
- * Registers only the events needed to publish settled session throughput; the
- * calculation and presentation live in the injected presenter.
+ * Registers the events needed to publish settled session throughput and the
+ * `/speed` slash command; the calculation and presentation live in the
+ * injected presenter.
  */
 export default function ompSessionSpeed(pi: ExtensionAPI): void {
 	// `transientContext` is set only for the duration of a running action;
@@ -103,5 +112,21 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 		bindMainContext(ctx, () => presenter.onSessionShutdown());
 		releaseRegistryWatcher();
 		storedMainContext = undefined;
+	});
+
+	pi.registerCommand("speed", {
+		description:
+			"Switch the session speed readout Display Mode (all|tps|ttft|e2e), or cycle with no argument.",
+		getArgumentCompletions(prefix) {
+			const normalized = prefix.trim().toLowerCase();
+			if (/\s/.test(normalized)) return null;
+			const matches = DISPLAY_MODES.filter(mode => mode.startsWith(normalized)).map(mode => ({
+				label: mode,
+				value: mode,
+				description: DISPLAY_MODE_DESCRIPTIONS[mode],
+			}));
+			return matches.length > 0 ? matches : null;
+		},
+		handler: (args, ctx) => bindMainContext(ctx, () => presenter.onSpeedCommand(args)),
 	});
 }

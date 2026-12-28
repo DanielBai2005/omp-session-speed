@@ -432,6 +432,9 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSessionShutdown();
 		presenter.onAgentViewChanged("sub-1");
 		presenter.onAgentRegistryChanged();
+		presenter.onSpeedCommand("");
+		presenter.onSpeedCommand("tps");
+		presenter.onSpeedCommand("invalid");
 
 		expect(host.statuses).toEqual([]);
 		expect(host.warnings).toEqual([]);
@@ -915,5 +918,230 @@ describe("SessionSpeedPresenter", () => {
 
 			expect(host.currentStatus).toBe(expected);
 		}
+	});
+
+	test("cycles Display Mode with bare /speed through all, tps, ttft, e2e, and back to all", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+
+		presenter.onSpeedCommand("");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+
+		presenter.onSpeedCommand("");
+		expect(host.currentStatus).toBe("TTFT 0.2s");
+
+		presenter.onSpeedCommand("");
+		expect(host.currentStatus).toBe("E2E 83 tok/s");
+
+		presenter.onSpeedCommand("");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+
+		expect(host.statuses).toHaveLength(5);
+		expect(host.warnings).toEqual([]);
+	});
+
+	test("selects each Display Mode directly with /speed all|tps|ttft|e2e", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		presenter.onSpeedCommand("ttft");
+		expect(host.currentStatus).toBe("TTFT 0.2s");
+
+		presenter.onSpeedCommand("e2e");
+		expect(host.currentStatus).toBe("E2E 83 tok/s");
+
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+
+		presenter.onSpeedCommand("all");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+		expect(host.warnings).toEqual([]);
+	});
+
+	test("trims /speed arguments and matches Display Mode values case-insensitively", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		presenter.onSpeedCommand("  TPS \n");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+
+		presenter.onSpeedCommand("\tTTFT");
+		expect(host.currentStatus).toBe("TTFT 0.2s");
+
+		presenter.onSpeedCommand("  e2E  ");
+		expect(host.currentStatus).toBe("E2E 83 tok/s");
+
+		presenter.onSpeedCommand(" ALL ");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+
+		// Whitespace-only input is a bare /speed command, so it cycles.
+		presenter.onSpeedCommand("   ");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.warnings).toEqual([]);
+	});
+
+	test("warns on unknown or extra /speed arguments without changing mode or republishing status", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.statuses).toHaveLength(1);
+
+		presenter.onSpeedCommand("bogus");
+		expect(host.warnings).toHaveLength(1);
+		expect(host.warnings[0]).toContain('"bogus"');
+		for (const valid of ["all", "tps", "ttft", "e2e"]) {
+			expect(host.warnings[0]).toContain(valid);
+		}
+		expect(host.statuses).toHaveLength(1);
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+
+		presenter.onSpeedCommand("tps all");
+		expect(host.warnings).toHaveLength(2);
+		expect(host.warnings[1]).toContain('"tps all"');
+		for (const valid of ["all", "tps", "ttft", "e2e"]) {
+			expect(host.warnings[1]).toContain(valid);
+		}
+		expect(host.statuses).toHaveLength(1);
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+
+		// The rejected inputs left All selected.
+		presenter.onSpeedCommand("");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+	});
+
+	test("renders labeled placeholders in each selectable Display Mode", () => {
+		const host = new FakeHost();
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
+
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS —");
+
+		presenter.onSpeedCommand("ttft");
+		expect(host.currentStatus).toBe("TTFT —");
+
+		presenter.onSpeedCommand("e2e");
+		expect(host.currentStatus).toBe("E2E —");
+
+		// A missing metric remains a labeled placeholder while other metrics are available.
+		host.branch = [
+			{ type: "message", message: { role: "assistant", stopReason: "stop", ttft: 400 } },
+		];
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS —");
+		presenter.onSpeedCommand("e2e");
+		expect(host.currentStatus).toBe("E2E —");
+		presenter.onSpeedCommand("ttft");
+		expect(host.currentStatus).toBe("TTFT 0.4s");
+	});
+
+	test("shares one Display Mode across main and Subagent View and refreshes the focused subagent immediately", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		const session = new FakeSubagentSession([
+			canonicalResponse(),
+			assistantResponse({ output: 20, ttft: 400, duration: 900 }),
+		]);
+		host.subagents.set("sub-1", session);
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+		const mainStatuses = host.statuses.length;
+
+		presenter.onAgentViewChanged("sub-1");
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
+		expect(session.subscribeCount).toBe(1);
+		expect(session.listeners.size).toBe(1);
+		const lookupsAfterFocus = host.subagentLookups.length;
+
+		// Switching mode while focused republishes the subagent using the shared mode,
+		// without releasing or replacing the subscription or changing focus.
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS 80 tok/s");
+		expect(session.subscribeCount).toBe(1);
+		expect(session.unsubscribeCount).toBe(0);
+		expect(session.listeners.size).toBe(1);
+		expect(host.subagentLookups).toHaveLength(lookupsAfterFocus);
+
+		presenter.onSpeedCommand("");
+		expect(host.currentStatus).toBe("TTFT 0.3s");
+
+		// Live subagent updates continue in the selected mode.
+		session.branch = [
+			canonicalResponse(),
+			assistantResponse({ output: 20, ttft: 400, duration: 900 }),
+			assistantResponse({ output: 100, ttft: 400, duration: 1400 }),
+		];
+		session.emit({ type: "message_end", message: { role: "assistant" } });
+		// 220 tokens / 2.5s decode = 88; TTFT (200 + 400 + 400) / 3 ≈ 333ms → 0.3s.
+		expect(host.currentStatus).toBe("TTFT 0.3s");
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS 88 tok/s");
+
+		// Returning to the main session keeps the selected mode.
+		presenter.onAgentViewChanged(undefined);
+		expect(session.unsubscribeCount).toBe(1);
+		expect(session.listeners.size).toBe(0);
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.statuses.length).toBeGreaterThan(mainStatuses);
+	});
+
+	test("renders a focused subagent placeholder in the selected Display Mode and keeps it on return", () => {
+		const host = new FakeHost();
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("parked-sub");
+		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
+
+		presenter.onSpeedCommand("e2e");
+		expect(host.currentStatus).toBe("E2E —");
+
+		presenter.onSpeedCommand("ttft");
+		expect(host.currentStatus).toBe("TTFT —");
+
+		presenter.onAgentViewChanged(undefined);
+		expect(host.currentStatus).toBe("TTFT —");
+
+		host.branch = [canonicalResponse()];
+		presenter.onSessionChanged();
+		expect(host.currentStatus).toBe("TTFT 0.2s");
+	});
+
+	test("keeps the in-memory Display Mode across session switch, branch, tree, clear, compact, and session start", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+
+		host.branch = [assistantResponse({ output: 50, ttft: 300, duration: 1300 })];
+		presenter.onSessionChanged();
+		expect(host.currentStatus).toBe("TPS 50 tok/s");
+
+		host.branch = [];
+		presenter.onSessionChanged();
+		expect(host.currentStatus).toBe("TPS —");
+
+		host.branch = [canonicalResponse()];
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
 	});
 });
