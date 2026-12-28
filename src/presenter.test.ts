@@ -1010,7 +1010,7 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.warnings).toEqual([]);
 	});
 
-	test("warns on unknown or extra /speed arguments without changing mode or republishing status", () => {
+	test("warns on unknown or extra /speed arguments without changing Display Mode or republishing status", () => {
 		const host = new FakeHost();
 		host.branch = [canonicalResponse()];
 		const presenter = new SessionSpeedPresenter(host);
@@ -1093,7 +1093,7 @@ describe("SessionSpeedPresenter", () => {
 		expect(session.listeners.size).toBe(1);
 		const lookupsAfterFocus = host.subagentLookups.length;
 
-		// Switching mode while focused republishes the subagent using the shared mode,
+		// Switching Display Mode while focused republishes the subagent using the shared Display Mode,
 		// without releasing or replacing the subscription or changing focus.
 		presenter.onSpeedCommand("tps");
 		expect(host.currentStatus).toBe("TPS 80 tok/s");
@@ -1105,7 +1105,7 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSpeedCommand("");
 		expect(host.currentStatus).toBe("TTFT 0.3s");
 
-		// Live subagent updates continue in the selected mode.
+		// Live subagent updates continue in the selected Display Mode.
 		session.branch = [
 			canonicalResponse(),
 			assistantResponse({ output: 20, ttft: 400, duration: 900 }),
@@ -1117,7 +1117,7 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSpeedCommand("tps");
 		expect(host.currentStatus).toBe("TPS 88 tok/s");
 
-		// Returning to the main session keeps the selected mode.
+		// Returning to the main session keeps the selected Display Mode.
 		presenter.onAgentViewChanged(undefined);
 		expect(session.unsubscribeCount).toBe(1);
 		expect(session.listeners.size).toBe(0);
@@ -1176,7 +1176,7 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSpeedCommand("tps");
 		expect(host.currentStatus).toBe("TPS 100 tok/s");
 
-		// Another process or a restored profile has a different saved mode.
+		// Another process or a restored profile has a different saved Display Mode.
 		host.storedDisplayMode = "e2e";
 		presenter.onSessionSwitch();
 		expect(host.currentStatus).toBe("E2E 83 tok/s");
@@ -1226,7 +1226,7 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.currentStatus).toBe("TPS 100 tok/s");
 		expect(host.saveRequests).toEqual(["tps"]);
 
-		// The in-memory mode remains the selected one after the failed write.
+		// The in-memory Display Mode remains the selected one after the failed write.
 		presenter.onSessionChanged();
 		expect(host.currentStatus).toBe("TPS 100 tok/s");
 	});

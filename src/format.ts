@@ -4,8 +4,12 @@ export type DisplayMode = "all" | "tps" | "ttft" | "e2e";
 
 export const DISPLAY_MODES: readonly DisplayMode[] = ["all", "tps", "ttft", "e2e"];
 
+export function normalizeDisplayModeInput(input: string): string {
+	return input.trim().toLowerCase();
+}
+
 export function isDisplayMode(value: unknown): value is DisplayMode {
-	return typeof value === "string" && DISPLAY_MODES.some(mode => mode === value);
+	return typeof value === "string" && DISPLAY_MODES.some(displayMode => displayMode === value);
 }
 
 const MISSING = "—";
@@ -40,14 +44,17 @@ export function formatSessionSpeedStatus(
 	metrics: SessionSpeedMetrics,
 	displayMode: DisplayMode,
 ): string {
+	const tps = `TPS ${formatTokensPerSecond(metrics.sessionTps)}`;
+	const ttft = `TTFT ${formatTtft(metrics.sessionTtft)}`;
+	const e2e = `E2E ${formatTokensPerSecond(metrics.endToEndTps)}`;
 	switch (displayMode) {
 		case "all":
-			return `TPS ${formatTokensPerSecond(metrics.sessionTps)} · TTFT ${formatTtft(metrics.sessionTtft)} · E2E ${formatTokensPerSecond(metrics.endToEndTps)}`;
+			return [tps, ttft, e2e].join(" · ");
 		case "tps":
-			return `TPS ${formatTokensPerSecond(metrics.sessionTps)}`;
+			return tps;
 		case "ttft":
-			return `TTFT ${formatTtft(metrics.sessionTtft)}`;
+			return ttft;
 		case "e2e":
-			return `E2E ${formatTokensPerSecond(metrics.endToEndTps)}`;
+			return e2e;
 	}
 }

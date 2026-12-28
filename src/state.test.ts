@@ -14,16 +14,16 @@ function withTempDir(run: (agentDir: string) => void): void {
 	}
 }
 
-describe("display mode state file", () => {
+describe("Display Mode state file", () => {
 	test("round trips every valid Display Mode and writes only displayMode", () => {
 		withTempDir(agentDir => {
-			for (const mode of DISPLAY_MODES) {
-				saveDisplayModeState(agentDir, mode);
-				expect(readDisplayModeState(agentDir)).toBe(mode);
+			for (const displayMode of DISPLAY_MODES) {
+				saveDisplayModeState(agentDir, displayMode);
+				expect(readDisplayModeState(agentDir)).toBe(displayMode);
 
 				const path = join(agentDir, STATE_FILE_NAME);
 				const contents = readFileSync(path, "utf8");
-				expect(JSON.parse(contents)).toEqual({ displayMode: mode });
+				expect(JSON.parse(contents)).toEqual({ displayMode });
 			}
 		});
 	});
@@ -68,12 +68,12 @@ describe("display mode state file", () => {
 		});
 	});
 
-	test("does not throw when the state file cannot be written", () => {
+	test("propagates an error when the state file cannot be written", () => {
 		withTempDir(agentDir => {
 			const blockedPath = join(agentDir, "blocked");
 			writeFileSync(blockedPath, "not a directory", "utf8");
 
-			expect(() => saveDisplayModeState(blockedPath, "tps")).not.toThrow();
+			expect(() => saveDisplayModeState(blockedPath, "tps")).toThrow();
 			expect(existsSync(join(blockedPath, STATE_FILE_NAME))).toBe(false);
 		});
 	});
