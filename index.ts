@@ -1,7 +1,9 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { DISPLAY_MODES, type DisplayMode } from "./src/format";
+import { readDisplayModeState, saveDisplayModeState } from "./src/state";
 import {
 	SessionSpeedPresenter,
 	STATUS_KEY,
@@ -56,6 +58,8 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 			const items = composerBar?.get(pi.pi.settings);
 			return Array.isArray(items) && items.includes("status");
 		},
+		readDisplayMode: () => readDisplayModeState(getAgentDir()),
+		saveDisplayMode: displayMode => saveDisplayModeState(getAgentDir(), displayMode),
 	};
 
 	const presenter = new SessionSpeedPresenter(host);
@@ -94,7 +98,7 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 	};
 
 	pi.on("session_start", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionStart()));
-	pi.on("session_switch", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
+	pi.on("session_switch", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionSwitch()));
 	pi.on("session_branch", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
 	pi.on("session_tree", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
 	pi.on("session_clear", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));

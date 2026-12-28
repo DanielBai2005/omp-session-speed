@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	SessionSpeedPresenter,
 	type BranchEntrySnapshot,
+	type DisplayMode,
 	type SessionSpeedHost,
 } from "./presenter";
 
@@ -41,6 +42,10 @@ class FakeHost implements SessionSpeedHost {
 	composerBarHasStatus = true;
 	mainRunner = true;
 	composerBarChecks = 0;
+	storedDisplayMode: DisplayMode | undefined;
+	readonly saveRequests: DisplayMode[] = [];
+	readDisplayModeCount = 0;
+	saveShouldThrow = false;
 
 	getBranch(): readonly BranchEntrySnapshot[] {
 		return this.branch;
@@ -66,6 +71,17 @@ class FakeHost implements SessionSpeedHost {
 
 	isMainRunner(): boolean {
 		return this.mainRunner;
+	}
+
+	readDisplayMode(): DisplayMode | undefined {
+		this.readDisplayModeCount++;
+		return this.storedDisplayMode;
+	}
+
+	saveDisplayMode(displayMode: DisplayMode): void {
+		this.saveRequests.push(displayMode);
+		if (this.saveShouldThrow) throw new Error("state file write failed");
+		this.storedDisplayMode = displayMode;
 	}
 
 	get currentStatus(): string | undefined {
@@ -440,6 +456,8 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.warnings).toEqual([]);
 		expect(host.composerBarChecks).toBe(0);
 		expect(host.subagentLookups).toEqual([]);
+		expect(host.readDisplayModeCount).toBe(0);
+		expect(host.saveRequests).toEqual([]);
 	});
 
 	test("shows the focused Subagent View's own complete metrics from its active branch only", () => {
@@ -696,17 +714,17 @@ describe("SessionSpeedPresenter", () => {
 
 		// Resume another session: 200 tokens over 1.0s decode, 1.4s full duration, 400ms TTFT.
 		host.branch = [assistantResponse({ output: 200, ttft: 400, duration: 1400 })];
-		presenter.onSessionChanged();
+		presenter.onSessionSwitch();
 		expect(host.currentStatus).toBe("TPS 200 tok/s · TTFT 0.4s · E2E 143 tok/s");
 
 		// Switch to a session with a different active branch.
 		host.branch = [assistantResponse({ output: 50, ttft: 300, duration: 1300 })];
-		presenter.onSessionChanged();
+		presenter.onSessionSwitch();
 		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.3s · E2E 38 tok/s");
 
 		// Switching to a new empty session shows placeholders instead of stale numbers.
 		host.branch = [];
-		presenter.onSessionChanged();
+		presenter.onSessionSwitch();
 		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
 	});
 
@@ -942,6 +960,7 @@ describe("SessionSpeedPresenter", () => {
 
 		expect(host.statuses).toHaveLength(5);
 		expect(host.warnings).toEqual([]);
+		expect(host.saveRequests).toEqual(["tps", "ttft", "e2e", "all"]);
 	});
 
 	test("selects each Display Mode directly with /speed all|tps|ttft|e2e", () => {
@@ -963,6 +982,7 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSpeedCommand("all");
 		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(host.warnings).toEqual([]);
+		expect(host.saveRequests).toEqual(["ttft", "e2e", "tps", "all"]);
 	});
 
 	test("trims /speed arguments and matches Display Mode values case-insensitively", () => {
@@ -997,6 +1017,7 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 		expect(host.statuses).toHaveLength(1);
+		expect(host.readDisplayModeCount).toBe(1);
 
 		presenter.onSpeedCommand("bogus");
 		expect(host.warnings).toHaveLength(1);
@@ -1015,10 +1036,13 @@ describe("SessionSpeedPresenter", () => {
 		}
 		expect(host.statuses).toHaveLength(1);
 		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+		expect(host.saveRequests).toEqual([]);
+		expect(host.readDisplayModeCount).toBe(1);
 
 		// The rejected inputs left All selected.
 		presenter.onSpeedCommand("");
 		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.saveRequests).toEqual(["tps"]);
 	});
 
 	test("renders labeled placeholders in each selectable Display Mode", () => {
@@ -1123,7 +1147,27 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.currentStatus).toBe("TTFT 0.2s");
 	});
 
-	test("keeps the in-memory Display Mode across session switch, branch, tree, clear, compact, and session start", () => {
+	test("loads the persisted Display Mode on activation and defaults to all when none is stored", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		host.storedDisplayMode = "ttft";
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe("TTFT 0.2s");
+		expect(host.readDisplayModeCount).toBe(1);
+
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+
+		// A missing or invalid persisted value falls back to All on the next activation.
+		host.storedDisplayMode = undefined;
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+		expect(host.readDisplayModeCount).toBe(2);
+	});
+
+	test("loads the persisted Display Mode when a new session opens", () => {
 		const host = new FakeHost();
 		host.branch = [canonicalResponse()];
 		const presenter = new SessionSpeedPresenter(host);
@@ -1132,6 +1176,30 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSpeedCommand("tps");
 		expect(host.currentStatus).toBe("TPS 100 tok/s");
 
+		// Another process or a restored profile has a different saved mode.
+		host.storedDisplayMode = "e2e";
+		presenter.onSessionSwitch();
+		expect(host.currentStatus).toBe("E2E 83 tok/s");
+		expect(host.readDisplayModeCount).toBe(2);
+
+		// No valid saved value falls back to All on a new session.
+		host.storedDisplayMode = undefined;
+		presenter.onSessionSwitch();
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+		expect(host.readDisplayModeCount).toBe(3);
+	});
+
+	test("keeps the current Display Mode across branch, tree, clear, and compact without reloading", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onSpeedCommand("tps");
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+
+		// If these events reloaded the state file, the externally changed value would win.
+		host.storedDisplayMode = "e2e";
 		host.branch = [assistantResponse({ output: 50, ttft: 300, duration: 1300 })];
 		presenter.onSessionChanged();
 		expect(host.currentStatus).toBe("TPS 50 tok/s");
@@ -1141,7 +1209,43 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.currentStatus).toBe("TPS —");
 
 		host.branch = [canonicalResponse()];
-		presenter.onSessionStart();
+		presenter.onSessionChanged();
 		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.readDisplayModeCount).toBe(1);
+		expect(host.saveRequests).toEqual(["tps"]);
+	});
+
+	test("does not throw or skip the status refresh when saving the Display Mode fails", () => {
+		const host = new FakeHost();
+		host.branch = [canonicalResponse()];
+		host.saveShouldThrow = true;
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(() => presenter.onSpeedCommand("tps")).not.toThrow();
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.saveRequests).toEqual(["tps"]);
+
+		// The in-memory mode remains the selected one after the failed write.
+		presenter.onSessionChanged();
+		expect(host.currentStatus).toBe("TPS 100 tok/s");
+	});
+
+	test("does not throw when saving fails while focused on a Subagent View and preserves the subscription", () => {
+		const host = new FakeHost();
+		const session = new FakeSubagentSession([canonicalResponse()]);
+		host.subagents.set("sub-1", session);
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("sub-1");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
+
+		host.saveShouldThrow = true;
+		expect(() => presenter.onSpeedCommand("e2e")).not.toThrow();
+		expect(host.currentStatus).toBe("E2E 83 tok/s");
+		expect(session.subscribeCount).toBe(1);
+		expect(session.unsubscribeCount).toBe(0);
+		expect(session.listeners.size).toBe(1);
 	});
 });

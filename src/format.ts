@@ -4,6 +4,10 @@ export type DisplayMode = "all" | "tps" | "ttft" | "e2e";
 
 export const DISPLAY_MODES: readonly DisplayMode[] = ["all", "tps", "ttft", "e2e"];
 
+export function isDisplayMode(value: unknown): value is DisplayMode {
+	return typeof value === "string" && DISPLAY_MODES.some(mode => mode === value);
+}
+
 const MISSING = "—";
 
 /**

@@ -1,4 +1,4 @@
-import { DISPLAY_MODES, formatSessionSpeedStatus, type DisplayMode } from "./format";
+import { DISPLAY_MODES, formatSessionSpeedStatus, isDisplayMode, type DisplayMode } from "./format";
 import {
 	computeSessionMetrics,
 	parseAssistantResponse,
@@ -25,10 +25,8 @@ export interface SessionSpeedHost {
 	warn(message: string): void;
 	isStatusInComposerBar(): boolean;
 	isMainRunner(): boolean;
-}
-
-function isDisplayMode(value: string): value is DisplayMode {
-	return DISPLAY_MODES.some(mode => mode === value);
+	readDisplayMode(): DisplayMode | undefined;
+	saveDisplayMode(displayMode: DisplayMode): void;
 }
 
 export class SessionSpeedPresenter {
@@ -51,6 +49,13 @@ export class SessionSpeedPresenter {
 				this.#host.warn(MISSING_COMPOSER_BAR_WARNING);
 			}
 		}
+		this.#displayMode = this.#host.readDisplayMode() ?? "all";
+		this.#refresh();
+	}
+
+	onSessionSwitch(): void {
+		if (!this.#host.isMainRunner()) return;
+		this.#displayMode = this.#host.readDisplayMode() ?? "all";
 		this.#refresh();
 	}
 
@@ -81,6 +86,11 @@ export class SessionSpeedPresenter {
 			nextMode = normalized;
 		}
 		this.#displayMode = nextMode;
+		try {
+			this.#host.saveDisplayMode(nextMode);
+		} catch {
+			// Persistence is best-effort; republish with the in-memory mode regardless.
+		}
 		if (this.#focusedAgentId !== undefined) {
 			if (this.#subagentSession) {
 				this.#publishBranch(this.#subagentSession.getBranch());
