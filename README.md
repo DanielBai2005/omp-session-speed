@@ -32,7 +32,7 @@ Use `/speed` to choose which metrics the readout shows:
 
 Arguments are trimmed and matched case-insensitively. Unknown or extra arguments emit a warning naming the invalid input and the valid values (`all`, `tps`, `ttft`, `e2e`) without changing the current Display Mode or writing the state file. A successful switch updates the status immediately without a notification.
 
-Single-metric modes keep the existing labels, units, and value formatting:
+Single-metric Display Modes keep the existing labels, units, and value formatting:
 
 ```text
 TPS 42 tok/s
@@ -50,7 +50,7 @@ E2E —
 
 The Display Mode is shared by the main session and a focused **Subagent View** and persists across omp restarts and reloads in the plugin-owned state file `getAgentDir()/omp-session-speed.json` (normally `~/.omp/agent/omp-session-speed.json`; profiles and relocated agent directories use their own file). The file contains only `{"displayMode":"all"|"tps"|"ttft"|"e2e"}` and no metrics, session data, or omp settings.
 
-The saved Display Mode is loaded when the plugin activates and when a new session opens, so `/speed` choices survive restarts and each profile keeps its own choice. Branching, tree navigation, `/clear`, and compaction keep the current in-memory mode. If the state file is missing, unreadable, corrupt, or contains an invalid value, the Display Mode falls back to `All`. Write failures are non-fatal: the in-memory mode still changes and the current readout still refreshes. The plugin never watches the state file; another already-running omp process picks up a saved change on its next activation or new session. The plugin never edits omp settings or other configuration files.
+The saved Display Mode is loaded when the plugin activates and when a new session opens, so `/speed` choices survive restarts and each profile keeps its own choice. Branching, tree navigation, `/clear`, and compaction keep the current in-memory Display Mode. If the state file is missing, unreadable, corrupt, or contains an invalid value, the Display Mode falls back to `All`. Write failures are non-fatal: the in-memory Display Mode still changes and the current readout still refreshes. The plugin never watches the state file; another already-running omp process picks up a saved change on its next activation or new session. The plugin never edits omp settings or other configuration files.
 
 ## Composer bar configuration
 
@@ -138,7 +138,8 @@ Returning to the main session immediately recomputes and restores the main sessi
 - omp's `duration` is the full provider request duration, so `duration - ttft` is the decode window used by **Session TPS**, while **End-to-End TPS** uses the full `duration` and therefore includes TTFT.
 - The plugin relies on omp's persisted session fields. Old or hand-crafted entries that omit timing or usage fields are handled defensively and contribute only the metrics they can support.
 - The plugin adds no slash commands other than `/speed`, no tools, configuration schema, settings UI, command-line flags, independent Tern plugin, or Workplane cards. Metrics are shown in the composer bar, the ordinary terminal status area, and the focused **Subagent View** only; Workplane subagent cards and lists are not changed.
-- Display Mode changes are not watched live: another already-running omp process keeps its current mode until its next activation or new session, when it reloads the state file.
+- Display Mode changes are not watched live: another already-running omp process keeps its current Display Mode until its next activation or new session, when it reloads the state file.
+- In omp 19.8.15, extension slash commands are rejected while a focused **Subagent View** is active (`That command runs in the main session — press ← to return first`), so `/speed` cannot be invoked directly from a focused **Subagent View**. Return to the main session with ←, run `/speed`, and reopen the **Subagent View**; the shared **Display Mode** applies there.
 - No per-response metrics, instantaneous streaming rates, cross-session or cross-subagent aggregation, cache-hit percentage, token totals, cost, context usage, or localization are provided. Labels and units are fixed English `TPS`, `TTFT`, and `E2E`.
 - The plugin never edits `composer.bar` or any other setting, and does not read session files to populate a focused **Subagent Session** without a live session.
 

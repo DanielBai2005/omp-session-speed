@@ -16,11 +16,6 @@ export function readDisplayModeState(agentDir: string): DisplayMode | undefined 
 }
 
 export function saveDisplayModeState(agentDir: string, displayMode: DisplayMode): void {
-	if (!isDisplayMode(displayMode)) return;
-	try {
-		mkdirSync(agentDir, { recursive: true });
-		writeFileSync(join(agentDir, STATE_FILE_NAME), `${JSON.stringify({ displayMode })}\n`, "utf8");
-	} catch {
-		// Persistence is best-effort; the presenter keeps the in-memory mode.
-	}
+	mkdirSync(agentDir, { recursive: true });
+	writeFileSync(join(agentDir, STATE_FILE_NAME), `${JSON.stringify({ displayMode })}\n`, "utf8");
 }

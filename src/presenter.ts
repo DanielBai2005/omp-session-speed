@@ -1,4 +1,10 @@
-import { DISPLAY_MODES, formatSessionSpeedStatus, isDisplayMode, type DisplayMode } from "./format";
+import {
+	DISPLAY_MODES,
+	formatSessionSpeedStatus,
+	isDisplayMode,
+	normalizeDisplayModeInput,
+	type DisplayMode,
+} from "./format";
 import {
 	computeSessionMetrics,
 	parseAssistantResponse,
@@ -49,14 +55,12 @@ export class SessionSpeedPresenter {
 				this.#host.warn(MISSING_COMPOSER_BAR_WARNING);
 			}
 		}
-		this.#displayMode = this.#host.readDisplayMode() ?? "all";
-		this.#refresh();
+		this.#loadDisplayModeAndRefresh();
 	}
 
 	onSessionSwitch(): void {
 		if (!this.#host.isMainRunner()) return;
-		this.#displayMode = this.#host.readDisplayMode() ?? "all";
-		this.#refresh();
+		this.#loadDisplayModeAndRefresh();
 	}
 
 	onSessionChanged(): void {
@@ -70,26 +74,24 @@ export class SessionSpeedPresenter {
 
 	onSpeedCommand(args: string): void {
 		if (!this.#host.isMainRunner()) return;
-		const input = args.trim();
-		let nextMode: DisplayMode;
-		if (input === "") {
+		const normalized = normalizeDisplayModeInput(args);
+		let nextDisplayMode: DisplayMode;
+		if (normalized === "") {
 			const currentIndex = DISPLAY_MODES.indexOf(this.#displayMode);
-			nextMode = DISPLAY_MODES[(currentIndex + 1) % DISPLAY_MODES.length]!;
+			nextDisplayMode = DISPLAY_MODES[(currentIndex + 1) % DISPLAY_MODES.length]!;
+		} else if (isDisplayMode(normalized)) {
+			nextDisplayMode = normalized;
 		} else {
-			const normalized = input.toLowerCase();
-			if (!isDisplayMode(normalized)) {
-				this.#host.warn(
-					`omp-session-speed: Invalid /speed argument "${input}". Valid values: ${DISPLAY_MODES.join(", ")}.`,
-				);
-				return;
-			}
-			nextMode = normalized;
+			this.#host.warn(
+				`omp-session-speed: Invalid /speed argument "${args.trim()}". Valid values: ${DISPLAY_MODES.join(", ")}.`,
+			);
+			return;
 		}
-		this.#displayMode = nextMode;
+		this.#displayMode = nextDisplayMode;
 		try {
-			this.#host.saveDisplayMode(nextMode);
+			this.#host.saveDisplayMode(nextDisplayMode);
 		} catch {
-			// Persistence is best-effort; republish with the in-memory mode regardless.
+			// Persistence is best-effort; republish with the in-memory Display Mode regardless.
 		}
 		if (this.#focusedAgentId !== undefined) {
 			if (this.#subagentSession) {
@@ -138,6 +140,11 @@ export class SessionSpeedPresenter {
 		this.#releaseSubagent();
 		this.#focusedAgentId = undefined;
 		this.#host.setStatus(undefined);
+	}
+
+	#loadDisplayModeAndRefresh(): void {
+		this.#displayMode = this.#host.readDisplayMode() ?? "all";
+		this.#refresh();
 	}
 
 	#refresh(settledMessage?: unknown): void {

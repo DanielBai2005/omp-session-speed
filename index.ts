@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { DISPLAY_MODES, type DisplayMode } from "./src/format";
+import { DISPLAY_MODES, normalizeDisplayModeInput, type DisplayMode } from "./src/format";
 import { readDisplayModeState, saveDisplayModeState } from "./src/state";
 import {
 	SessionSpeedPresenter,
@@ -122,13 +122,15 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 		description:
 			"Switch the session speed readout Display Mode (all|tps|ttft|e2e), or cycle with no argument.",
 		getArgumentCompletions(prefix) {
-			const normalized = prefix.trim().toLowerCase();
+			const normalized = normalizeDisplayModeInput(prefix);
 			if (/\s/.test(normalized)) return null;
-			const matches = DISPLAY_MODES.filter(mode => mode.startsWith(normalized)).map(mode => ({
-				label: mode,
-				value: mode,
-				description: DISPLAY_MODE_DESCRIPTIONS[mode],
-			}));
+			const matches = DISPLAY_MODES.filter(displayMode => displayMode.startsWith(normalized)).map(
+				displayMode => ({
+					label: displayMode,
+					value: displayMode,
+					description: DISPLAY_MODE_DESCRIPTIONS[displayMode],
+				}),
+			);
 			return matches.length > 0 ? matches : null;
 		},
 		handler: (args, ctx) => bindMainContext(ctx, () => presenter.onSpeedCommand(args)),
