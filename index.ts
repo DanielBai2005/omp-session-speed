@@ -38,6 +38,11 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 	};
 
 	pi.on("session_start", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionStart()));
+	pi.on("session_switch", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionSwitch()));
+	pi.on("session_branch", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionBranch()));
+	pi.on("session_tree", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionTree()));
+	pi.on("session_clear", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionClear()));
+	pi.on("session_compact", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionCompact()));
 	pi.on("message_end", (event, ctx) => withMainContext(ctx, () => presenter.onMessageEnd(event.message)));
 	pi.on("session_shutdown", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionShutdown()));
 }

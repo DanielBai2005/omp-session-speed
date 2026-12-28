@@ -34,16 +34,40 @@ export class SessionSpeedPresenter {
 		this.#publish();
 	}
 
+	onSessionSwitch(): void {
+		this.#refresh();
+	}
+
+	onSessionBranch(): void {
+		this.#refresh();
+	}
+
+	onSessionTree(): void {
+		this.#refresh();
+	}
+
+	onSessionClear(): void {
+		this.#refresh();
+	}
+
+	onSessionCompact(): void {
+		this.#refresh();
+	}
+
 	onMessageEnd(message: unknown): void {
-		if (!this.#host.isMainRunner()) return;
 		if (typeof message !== "object" || message === null || !("role" in message)) return;
 		if (message.role !== "assistant") return;
-		this.#publish();
+		this.#refresh();
 	}
 
 	onSessionShutdown(): void {
 		if (!this.#host.isMainRunner()) return;
 		this.#host.setStatus(undefined);
+	}
+
+	#refresh(): void {
+		if (!this.#host.isMainRunner()) return;
+		this.#publish();
 	}
 
 	#publish(): void {

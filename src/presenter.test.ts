@@ -369,6 +369,11 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 		presenter.onMessageEnd({ role: "assistant" });
+		presenter.onSessionSwitch();
+		presenter.onSessionBranch();
+		presenter.onSessionTree();
+		presenter.onSessionClear();
+		presenter.onSessionCompact();
 		presenter.onSessionShutdown();
 
 		expect(host.statuses).toEqual([]);
@@ -407,6 +412,113 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onMessageEnd({ role: "assistant" });
 
 		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+	});
+
+	test("recomputes status immediately after resuming or switching to another session", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1200 })];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+
+		// Resume another session: 200 tokens over 1.0s decode, 1.4s full duration, 400ms TTFT.
+		host.branch = [assistantResponse({ output: 200, ttft: 400, duration: 1400 })];
+		presenter.onSessionSwitch();
+		expect(host.currentStatus).toBe("TPS 200 tok/s · TTFT 0.4s · E2E 143 tok/s");
+
+		// Switch to a session with a different active branch.
+		host.branch = [assistantResponse({ output: 50, ttft: 300, duration: 1300 })];
+		presenter.onSessionSwitch();
+		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.3s · E2E 38 tok/s");
+
+		// Switching to a new empty session shows placeholders instead of stale numbers.
+		host.branch = [];
+		presenter.onSessionSwitch();
+		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
+	});
+
+	test("recomputes after branching and drops the off-branch response that was switched away from", () => {
+		const host = new FakeHost();
+		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const offBranch = assistantResponse({ output: 20, ttft: 400, duration: 900 });
+		host.branch = [first, offBranch];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		// 120 tokens / 1.5s decode = 80 TPS; TTFT (200 + 400) / 2 = 300ms → 0.3s;
+		// E2E 120 / 2.1s = 57.142… → 57.
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
+
+		// Branch to a different path: only `first` and the new response remain active.
+		host.branch = [first, assistantResponse({ output: 200, ttft: 400, duration: 1400 })];
+		presenter.onSessionBranch();
+		// 300 tokens / 2.0s decode = 150 TPS; TTFT 300ms → 0.3s; E2E 300 / 2.6s = 115.384… → 115.
+		expect(host.currentStatus).toBe("TPS 150 tok/s · TTFT 0.3s · E2E 115 tok/s");
+	});
+
+	test("recomputes after session tree navigation and drops rewound off-branch responses", () => {
+		const host = new FakeHost();
+		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const second = assistantResponse({ output: 200, ttft: 400, duration: 1400 });
+		const third = assistantResponse({ output: 50, ttft: 300, duration: 1300 });
+		host.branch = [first, second, third];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		// 350 tokens / 3.0s decode = 116.666… → 117; TTFT 300ms → 0.3s;
+		// E2E 350 / 3.9s = 89.743… → 90.
+		expect(host.currentStatus).toBe("TPS 117 tok/s · TTFT 0.3s · E2E 90 tok/s");
+
+		// Navigate the tree to an earlier leaf: the third response is no longer on the active branch.
+		host.branch = [first, second];
+		presenter.onSessionTree();
+		expect(host.currentStatus).toBe("TPS 150 tok/s · TTFT 0.3s · E2E 115 tok/s");
+	});
+
+	test("keeps assistant responses before /clear in the active branch statistics", () => {
+		const host = new FakeHost();
+		const beforeClear = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		host.branch = [beforeClear];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+
+		// /clear appends a reset boundary; history before it remains an ancestor on the branch.
+		host.branch = [beforeClear, { type: "reset_boundary" }];
+		presenter.onSessionClear();
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+
+		// A new response after /clear accumulates with the retained history.
+		host.branch = [
+			beforeClear,
+			{ type: "reset_boundary" },
+			assistantResponse({ output: 60, ttft: 400, duration: 1400 }),
+		];
+		presenter.onMessageEnd({ role: "assistant" });
+		// 160 tokens / 2.0s decode = 80 TPS; TTFT 300ms → 0.3s; E2E 160 / 2.6s = 61.538… → 62.
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 62 tok/s");
+	});
+
+	test("keeps assistant responses before compaction in the active branch statistics", () => {
+		const host = new FakeHost();
+		const beforeCompaction = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		host.branch = [beforeCompaction];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+
+		// Compaction appends a compaction entry; prior assistant responses remain on the branch.
+		host.branch = [
+			beforeCompaction,
+			{ type: "compaction", summary: "compacted" },
+			assistantResponse({ output: 80, ttft: 400, duration: 1400 }),
+		];
+		presenter.onSessionCompact();
+		// 180 tokens / 2.0s decode = 90 TPS; TTFT 300ms → 0.3s; E2E 180 / 2.6s = 69.230… → 69.
+		expect(host.currentStatus).toBe("TPS 90 tok/s · TTFT 0.3s · E2E 69 tok/s");
 	});
 
 	test("computes Session TTFT across all non-error responses with valid ttft, even without usage or duration", () => {
