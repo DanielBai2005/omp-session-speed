@@ -1,0 +1,24 @@
+{
+	"name": "omp-session-speed",
+	"version": "0.1.0",
+	"description": "Session-level throughput and latency readout for omp",
+	"type": "module",
+	"main": "./index.ts",
+	"omp": {
+		"extensions": ["./index.ts"]
+	},
+	"files": ["index.ts", "src"],
+	"keywords": ["omp", "omp-plugin", "oh-my-pi", "session", "tps", "speed"],
+	"license": "MIT",
+	"scripts": {
+		"test": "bun test"
+	},
+	"peerDependencies": {
+		"@oh-my-pi/pi-coding-agent": "*"
+	},
+	"peerDependenciesMeta": {
+		"@oh-my-pi/pi-coding-agent": {
+			"optional": true
+		}
+	}
+}
