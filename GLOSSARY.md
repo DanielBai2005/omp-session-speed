@@ -31,3 +31,7 @@ _Avoid_: child agent, task agent
 **Subagent View**:
 The focused view of one **Subagent Session** in an interactive client, showing that session's own **Session TPS**, **Session TTFT**, and **End-to-End TPS**.
 _Avoid_: subagent page, subagent pane
+
+**Display Mode**:
+The subset of metrics shown in the session speed readout: all three metrics, or only **Session TPS**, **Session TTFT**, or **End-to-End TPS**.
+_Avoid_: mode, view mode, layout
