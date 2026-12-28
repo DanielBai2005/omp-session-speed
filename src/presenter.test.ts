@@ -5,16 +5,50 @@ import {
 	type SessionSpeedHost,
 } from "./presenter";
 
+class FakeSubagentSession {
+	branch: BranchEntrySnapshot[];
+	readonly listeners = new Set<(event: unknown) => void>();
+	subscribeCount = 0;
+	unsubscribeCount = 0;
+
+	constructor(branch: BranchEntrySnapshot[] = []) {
+		this.branch = branch;
+	}
+
+	getBranch(): readonly BranchEntrySnapshot[] {
+		return this.branch;
+	}
+
+	subscribe(listener: (event: unknown) => void): () => void {
+		this.subscribeCount++;
+		this.listeners.add(listener);
+		return () => {
+			if (this.listeners.delete(listener)) this.unsubscribeCount++;
+		};
+	}
+
+	emit(event: unknown): void {
+		for (const listener of [...this.listeners]) listener(event);
+	}
+}
+
 class FakeHost implements SessionSpeedHost {
 	branch: BranchEntrySnapshot[] = [];
 	readonly statuses: Array<string | undefined> = [];
 	readonly warnings: string[] = [];
+	readonly subagents = new Map<string, FakeSubagentSession>();
+	readonly subagentLookups: string[] = [];
 	composerBarHasStatus = true;
 	mainRunner = true;
 	composerBarChecks = 0;
 
 	getBranch(): readonly BranchEntrySnapshot[] {
 		return this.branch;
+	}
+
+	getFocusedSubagentSession(agentId: string): FakeSubagentSession | undefined {
+		this.subagentLookups.push(agentId);
+		return this.subagents.get(agentId);
 	}
 
 	setStatus(text: string | undefined): void {
@@ -375,10 +409,207 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSessionClear();
 		presenter.onSessionCompact();
 		presenter.onSessionShutdown();
+		presenter.onAgentViewChanged("sub-1");
+		presenter.onAgentRegistryChanged();
 
 		expect(host.statuses).toEqual([]);
 		expect(host.warnings).toEqual([]);
 		expect(host.composerBarChecks).toBe(0);
+		expect(host.subagentLookups).toEqual([]);
+	});
+
+	test("shows the focused Subagent View's own complete metrics from its active branch only", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 300, ttft: 100, duration: 700 })];
+		host.subagents.set(
+			"sub-1",
+			new FakeSubagentSession([
+				assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+				assistantResponse({ output: 20, ttft: 400, duration: 900 }),
+			]),
+		);
+		host.subagents.set(
+			"sub-1-child",
+			new FakeSubagentSession([assistantResponse({ output: 999, ttft: 900, duration: 1900 })]),
+		);
+		host.subagents.set("sub-2", new FakeSubagentSession([assistantResponse({ output: 50, ttft: 300, duration: 1300 })]));
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("sub-1");
+
+		// Only sub-1's own active branch counts:
+		// 120 tokens / 1.5s decode = 80 TPS; TTFT (200 + 400) / 2 = 300ms → 0.3s;
+		// E2E 120 / 2.1s = 57.142… → 57.
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
+	});
+
+	test("updates on settled Assistant Responses in the focused subagent and ignores streaming events", () => {
+		const host = new FakeHost();
+		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		host.subagents.set("sub-1", session);
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("sub-1");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(session.subscribeCount).toBe(1);
+		expect(session.listeners.size).toBe(1);
+		const publishedBeforeStreaming = host.statuses.length;
+
+		// A streaming update arrives while the next response is still incomplete.
+		session.branch = [
+			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			assistantResponse({ output: 20, ttft: 400, duration: 900 }),
+		];
+		session.emit({ type: "message_update", message: { role: "assistant" } });
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.statuses).toHaveLength(publishedBeforeStreaming);
+
+		// Non-assistant settled messages do not trigger a recompute either.
+		session.emit({ type: "message_end", message: { role: "user" } });
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.statuses).toHaveLength(publishedBeforeStreaming);
+
+		// Once the assistant response settles, the subagent status updates.
+		session.emit({ type: "message_end", message: { role: "assistant" } });
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
+		expect(host.statuses).toHaveLength(publishedBeforeStreaming + 1);
+	});
+
+	test("suppresses main-session events while focused and republishes main immediately on return", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 300, ttft: 100, duration: 700 })];
+		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		host.subagents.set("sub-1", session);
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("sub-1");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		const publishedWhileFocused = host.statuses.length;
+
+		// Main-session events keep arriving while the subagent view is shown.
+		host.branch = [assistantResponse({ output: 50, ttft: 300, duration: 1300 })];
+		presenter.onMessageEnd({ role: "assistant" });
+		presenter.onSessionSwitch();
+		presenter.onSessionBranch();
+		presenter.onSessionTree();
+		presenter.onSessionClear();
+		presenter.onSessionCompact();
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.statuses).toHaveLength(publishedWhileFocused);
+
+		// Returning to the main session releases the subscription and recomputes immediately.
+		presenter.onAgentViewChanged(undefined);
+		expect(session.unsubscribeCount).toBe(1);
+		expect(session.listeners.size).toBe(0);
+		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.3s · E2E 38 tok/s");
+
+		// Late events on the old subscription cannot overwrite the main status.
+		session.emit({ type: "message_end", message: { role: "assistant" } });
+		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.3s · E2E 38 tok/s");
+	});
+
+	test("switching focus releases the previous subagent subscription and publishes the new subagent", () => {
+		const host = new FakeHost();
+		const first = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		const second = new FakeSubagentSession([assistantResponse({ output: 50, ttft: 300, duration: 1300 })]);
+		host.subagents.set("sub-1", first);
+		host.subagents.set("sub-2", second);
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("sub-1");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(first.subscribeCount).toBe(1);
+		expect(first.listeners.size).toBe(1);
+
+		presenter.onAgentViewChanged("sub-2");
+		expect(first.unsubscribeCount).toBe(1);
+		expect(first.listeners.size).toBe(0);
+		expect(second.subscribeCount).toBe(1);
+		expect(second.listeners.size).toBe(1);
+		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.3s · E2E 38 tok/s");
+
+		// A late event from the old subagent is ignored.
+		first.branch = [assistantResponse({ output: 999, ttft: 100, duration: 500 })];
+		first.emit({ type: "message_end", message: { role: "assistant" } });
+		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.3s · E2E 38 tok/s");
+
+		// The new subagent updates normally.
+		second.branch = [
+			assistantResponse({ output: 50, ttft: 300, duration: 1300 }),
+			assistantResponse({ output: 100, ttft: 300, duration: 1300 }),
+		];
+		second.emit({ type: "message_end", message: { role: "assistant" } });
+		// 150 tokens / 2.0s decode = 75 TPS; TTFT 0.3s; E2E 150 / 2.6s = 57.692… → 58.
+		expect(host.currentStatus).toBe("TPS 75 tok/s · TTFT 0.3s · E2E 58 tok/s");
+	});
+
+	test("session shutdown while focused releases the subagent subscription and clears the status", () => {
+		const host = new FakeHost();
+		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		host.subagents.set("sub-1", session);
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("sub-1");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+
+		presenter.onSessionShutdown();
+
+		expect(session.unsubscribeCount).toBe(1);
+		expect(session.listeners.size).toBe(0);
+		expect(host.currentStatus).toBeUndefined();
+	});
+
+	test("shows placeholders for a focused subagent without a live session and retries on a registry update", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 300, ttft: 100, duration: 700 })];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("parked-sub");
+
+		expect(host.subagentLookups).toEqual(["parked-sub"]);
+		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
+		expect(host.statuses).toHaveLength(2);
+
+		// The subagent is revived and its live session restores history from its active branch.
+		const revived = new FakeSubagentSession([
+			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			{ type: "compaction", summary: "compacted" },
+			assistantResponse({ output: 20, ttft: 400, duration: 900 }),
+		]);
+		host.subagents.set("parked-sub", revived);
+		presenter.onAgentRegistryChanged();
+
+		expect(revived.subscribeCount).toBe(1);
+		expect(revived.listeners.size).toBe(1);
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
+
+		// Further registry updates while already subscribed do not churn the subscription.
+		presenter.onAgentRegistryChanged();
+		expect(revived.subscribeCount).toBe(1);
+		expect(revived.unsubscribeCount).toBe(0);
+	});
+
+	test("retries resolving a focused subagent on a later focus update", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 300, ttft: 100, duration: 700 })];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("reviving-sub");
+		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
+
+		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		host.subagents.set("reviving-sub", session);
+		presenter.onAgentViewChanged("reviving-sub");
+
+		expect(session.subscribeCount).toBe(1);
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 	});
 
 	test("clears the published status on session shutdown", () => {
