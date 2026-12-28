@@ -15,16 +15,18 @@ import {
  * calculation and presentation live in the injected presenter.
  */
 export default function ompSessionSpeed(pi: ExtensionAPI): void {
-	let currentCtx: ExtensionContext | undefined;
-	// Async subagent and registry callbacks need the main runner's context to
-	// publish status and pass the main-runner guard between handlers.
-	let mainCtx: ExtensionContext | undefined;
+	// `transientContext` is set only for the duration of a running action;
+	// `storedMainContext` is the last main-runner context kept for async callbacks.
+	let transientContext: ExtensionContext | undefined;
+	let storedMainContext: ExtensionContext | undefined;
 	let unsubscribeRegistry: (() => void) | undefined;
 	const subagentSessions = new WeakMap<object, FocusedSubagentSession>();
 
+	const activeContext = (): ExtensionContext | undefined => transientContext ?? storedMainContext;
+
 	const host: SessionSpeedHost = {
-		isMainRunner: () => (currentCtx ?? mainCtx)?.agent.kind === "main",
-		getBranch: () => (currentCtx ?? mainCtx)?.sessionManager.getBranch() ?? [],
+		isMainRunner: () => activeContext()?.agent.kind === "main",
+		getBranch: () => activeContext()?.sessionManager.getBranch() ?? [],
 		getFocusedSubagentSession: agentId => {
 			const liveSession = AgentRegistry.global().get(agentId)?.session;
 			if (!liveSession) return undefined;
@@ -38,8 +40,8 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 			}
 			return session;
 		},
-		setStatus: text => (currentCtx ?? mainCtx)?.ui.setStatus(STATUS_KEY, text),
-		warn: message => (currentCtx ?? mainCtx)?.ui.notify(message, "warning"),
+		setStatus: text => activeContext()?.ui.setStatus(STATUS_KEY, text),
+		warn: message => activeContext()?.ui.notify(message, "warning"),
 		isStatusInComposerBar: () => {
 			const composerBar = lookup("composer.bar");
 			const items = composerBar?.get(pi.pi.settings);
@@ -49,25 +51,24 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 
 	const presenter = new SessionSpeedPresenter(host);
 
-	const withMainContext = (ctx: ExtensionContext, action: () => void): void => {
-		if (ctx.agent.kind !== "main") return;
-		mainCtx = ctx;
-		currentCtx = ctx;
+	const runWithContext = (ctx: ExtensionContext, action: () => void): void => {
+		transientContext = ctx;
 		try {
 			action();
 		} finally {
-			currentCtx = undefined;
+			transientContext = undefined;
 		}
 	};
 
-	const runWithMainContext = (action: () => void): void => {
-		if (!mainCtx || mainCtx.agent.kind !== "main") return;
-		currentCtx = mainCtx;
-		try {
-			action();
-		} finally {
-			currentCtx = undefined;
-		}
+	const bindMainContext = (ctx: ExtensionContext, action: () => void): void => {
+		if (ctx.agent.kind !== "main") return;
+		storedMainContext = ctx;
+		runWithContext(ctx, action);
+	};
+
+	const runWithStoredMainContext = (action: () => void): void => {
+		if (!storedMainContext) return;
+		runWithContext(storedMainContext, action);
 	};
 
 	const releaseRegistryWatcher = (): void => {
@@ -79,19 +80,19 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 	const watchRegistry = (): void => {
 		releaseRegistryWatcher();
 		unsubscribeRegistry = AgentRegistry.global().onChange(() => {
-			runWithMainContext(() => presenter.onAgentRegistryChanged());
+			runWithStoredMainContext(() => presenter.onAgentRegistryChanged());
 		});
 	};
 
-	pi.on("session_start", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionStart()));
-	pi.on("session_switch", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionSwitch()));
-	pi.on("session_branch", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionBranch()));
-	pi.on("session_tree", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionTree()));
-	pi.on("session_clear", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionClear()));
-	pi.on("session_compact", (_event, ctx) => withMainContext(ctx, () => presenter.onSessionCompact()));
-	pi.on("message_end", (event, ctx) => withMainContext(ctx, () => presenter.onMessageEnd(event.message)));
+	pi.on("session_start", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionStart()));
+	pi.on("session_switch", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
+	pi.on("session_branch", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
+	pi.on("session_tree", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
+	pi.on("session_clear", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
+	pi.on("session_compact", (_event, ctx) => bindMainContext(ctx, () => presenter.onSessionChanged()));
+	pi.on("message_end", (event, ctx) => bindMainContext(ctx, () => presenter.onMessageEnd(event.message)));
 	pi.on("agent_view_changed", (event, ctx) =>
-		withMainContext(ctx, () => {
+		bindMainContext(ctx, () => {
 			if (event.agentId === undefined) releaseRegistryWatcher();
 			else watchRegistry();
 			presenter.onAgentViewChanged(event.agentId);
@@ -99,8 +100,8 @@ export default function ompSessionSpeed(pi: ExtensionAPI): void {
 	);
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (ctx.agent.kind !== "main") return;
-		withMainContext(ctx, () => presenter.onSessionShutdown());
+		bindMainContext(ctx, () => presenter.onSessionShutdown());
 		releaseRegistryWatcher();
-		mainCtx = undefined;
+		storedMainContext = undefined;
 	});
 }

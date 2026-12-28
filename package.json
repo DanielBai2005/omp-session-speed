@@ -1,7 +1,7 @@
 {
 	"name": "omp-session-speed",
 	"version": "0.1.0",
-	"description": "Session-level throughput and latency readout for omp",
+	"description": "Session TPS, Session TTFT, and End-to-End TPS readout for omp",
 	"type": "module",
 	"main": "./index.ts",
 	"omp": {
