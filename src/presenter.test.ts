@@ -363,6 +363,26 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.statuses).toHaveLength(2);
 	});
 
+	test("includes a settled Assistant Response that is not yet in the host branch snapshot, without double-counting", () => {
+		const host = new FakeHost();
+		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const settled = assistantResponse({ output: 100, ttft: 200, duration: 2200 });
+		host.branch = [first];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+
+		// omp emits message_end before the session manager appends the message to the branch.
+		presenter.onMessageEnd(settled.message);
+		expect(host.currentStatus).toBe("TPS 67 tok/s · TTFT 0.2s · E2E 59 tok/s");
+
+		// Once the branch includes the same response, the next settle does not count it twice.
+		host.branch = [first, settled];
+		presenter.onMessageEnd(settled.message);
+		expect(host.currentStatus).toBe("TPS 67 tok/s · TTFT 0.2s · E2E 59 tok/s");
+	});
+
 	test("warns once when composer.bar lacks status and still publishes the status", () => {
 		const host = new FakeHost();
 		host.composerBarHasStatus = false;
@@ -475,6 +495,27 @@ describe("SessionSpeedPresenter", () => {
 		session.emit({ type: "message_end", message: { role: "assistant" } });
 		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
 		expect(host.statuses).toHaveLength(publishedBeforeStreaming + 1);
+	});
+
+	test("includes a settled Assistant Response not yet in the subagent branch snapshot, without double-counting", () => {
+		const host = new FakeHost();
+		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const settled = assistantResponse({ output: 20, ttft: 400, duration: 900 });
+		const session = new FakeSubagentSession([first]);
+		host.subagents.set("sub-1", session);
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+		presenter.onAgentViewChanged("sub-1");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+
+		// Subagent session events also arrive before the subagent branch includes the message.
+		session.emit({ type: "message_end", message: settled.message });
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
+
+		session.branch = [first, settled];
+		session.emit({ type: "message_end", message: settled.message });
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
 	});
 
 	test("suppresses main-session events while focused and republishes main immediately on return", () => {
