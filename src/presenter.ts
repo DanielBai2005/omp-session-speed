@@ -1,4 +1,4 @@
-import { formatSessionTpsStatus } from "./format";
+import { formatSessionSpeedStatus } from "./format";
 import { computeSessionMetrics, type BranchEntrySnapshot } from "./metrics";
 
 export type { BranchEntrySnapshot };
@@ -48,6 +48,6 @@ export class SessionSpeedPresenter {
 
 	#publish(): void {
 		const metrics = computeSessionMetrics(this.#host.getBranch());
-		this.#host.setStatus(formatSessionTpsStatus(metrics.sessionTps));
+		this.#host.setStatus(formatSessionSpeedStatus(metrics));
 	}
 }
