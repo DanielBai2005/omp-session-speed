@@ -73,22 +73,24 @@ class FakeHost implements SessionSpeedHost {
 	}
 }
 
-function assistantResponse(overrides: {
-	output?: number;
+interface AssistantResponseOverrides {
+	output: number;
 	reasoningTokens?: number;
-	ttft?: number;
-	duration?: number;
+	ttft: number;
+	duration: number;
 	stopReason?: string;
 	usage?: Record<string, unknown> | undefined;
-} = {}): BranchEntrySnapshot {
-	const {
-		output = 100,
-		reasoningTokens,
-		ttft = 200,
-		duration = 1200,
-		stopReason = "stop",
-		usage,
-	} = overrides;
+}
+
+function reportedUsage(output: number, input = 50): Record<string, number> {
+	return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output };
+}
+
+const CANONICAL_RESPONSE: AssistantResponseOverrides = { output: 100, ttft: 200, duration: 1200 };
+const CANONICAL_STATUS = "TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s";
+
+function assistantResponse(overrides: AssistantResponseOverrides): BranchEntrySnapshot {
+	const { output, reasoningTokens, ttft, duration, stopReason = "stop", usage } = overrides;
 	return {
 		type: "message",
 		message: {
@@ -96,11 +98,7 @@ function assistantResponse(overrides: {
 			usage:
 				usage === undefined
 					? {
-							input: 50,
-							output,
-							cacheRead: 0,
-							cacheWrite: 0,
-							totalTokens: 50 + output,
+							...reportedUsage(output),
 							...(reasoningTokens === undefined ? {} : { reasoningTokens }),
 						}
 					: usage,
@@ -109,6 +107,10 @@ function assistantResponse(overrides: {
 			ttft,
 		},
 	};
+}
+
+function canonicalResponse(overrides: Partial<AssistantResponseOverrides> = {}): BranchEntrySnapshot {
+	return assistantResponse({ ...CANONICAL_RESPONSE, ...overrides });
 }
 
 describe("SessionSpeedPresenter", () => {
@@ -123,14 +125,14 @@ describe("SessionSpeedPresenter", () => {
 
 	test("computes full metrics from one assistant response, including reasoning tokens in output", () => {
 		const host = new FakeHost();
-		host.branch = [assistantResponse({ output: 100, reasoningTokens: 40, ttft: 200, duration: 1200 })];
+		host.branch = [canonicalResponse({ reasoningTokens: 40 })];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 
 		// 100 output tokens (reasoning included) over 1200 - 200 = 1000ms decode;
 		// E2E uses the full 1200ms duration; TTFT is 200ms.
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 	});
 
 	test("aggregates Session TPS and End-to-End TPS by token-weighted duration, not by averaging per-response rates", () => {
@@ -154,7 +156,7 @@ describe("SessionSpeedPresenter", () => {
 	test("excludes responses with stopReason error from every metric", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200, stopReason: "error" }),
+			canonicalResponse({ stopReason: "error" }),
 			assistantResponse({ output: 20, ttft: 100, duration: 500, stopReason: "stop" }),
 		];
 		const presenter = new SessionSpeedPresenter(host);
@@ -168,7 +170,7 @@ describe("SessionSpeedPresenter", () => {
 	test("excludes responses without reported provider usage from TPS and E2E but keeps their TTFT", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			// omp's default all-zero usage object is not a provider-reported usage.
 			assistantResponse({
 				output: 0,
@@ -199,12 +201,12 @@ describe("SessionSpeedPresenter", () => {
 	test("excludes responses with missing or invalid timing and output tokens", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			{
 				type: "message",
 				message: {
 					role: "assistant",
-					usage: { input: 50, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 100 },
+					usage: reportedUsage(50),
 					stopReason: "stop",
 					duration: 1200,
 				},
@@ -213,7 +215,7 @@ describe("SessionSpeedPresenter", () => {
 				type: "message",
 				message: {
 					role: "assistant",
-					usage: { input: 50, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 100 },
+					usage: reportedUsage(50),
 					stopReason: "stop",
 					ttft: 200,
 				},
@@ -231,18 +233,18 @@ describe("SessionSpeedPresenter", () => {
 
 		// TPS/E2E use only the fully valid response: 100 / 1.0s = 100 TPS, 100 / 1.2s = 83 E2E.
 		// Valid TTFTs: 200, 200, 0, 200, 200, 200 → mean 166.67ms → 0.2s.
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 	});
 
 	test("ignores non-assistant messages and side-call journal entries", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			{
 				type: "message",
 				message: {
 					role: "user",
-					usage: { input: 50, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 100 },
+					usage: reportedUsage(50),
 					stopReason: "stop",
 					duration: 1000,
 					ttft: 0,
@@ -252,7 +254,7 @@ describe("SessionSpeedPresenter", () => {
 				type: "message",
 				message: {
 					role: "toolResult",
-					usage: { input: 50, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 100 },
+					usage: reportedUsage(50),
 					stopReason: "stop",
 					duration: 1000,
 					ttft: 0,
@@ -262,7 +264,7 @@ describe("SessionSpeedPresenter", () => {
 			{
 				type: "model_usage",
 				purpose: "title",
-				usage: { input: 50, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 100 },
+				usage: reportedUsage(50),
 				stopReason: "stop",
 				duration: 1000,
 				ttft: 0,
@@ -270,7 +272,7 @@ describe("SessionSpeedPresenter", () => {
 			{
 				type: "model_usage",
 				purpose: "branch-summary",
-				usage: { input: 50, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 100 },
+				usage: reportedUsage(50),
 				stopReason: "stop",
 				duration: 1000,
 				ttft: 0,
@@ -285,23 +287,23 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 	});
 
 	test("includes aborted responses that reported valid usage and timing", () => {
 		const host = new FakeHost();
-		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1200, stopReason: "aborted" })];
+		host.branch = [canonicalResponse({ stopReason: "aborted" })];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 	});
 
 	test("includes an aborted response without reported usage in TTFT only", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			assistantResponse({
 				output: 0,
 				ttft: 400,
@@ -334,25 +336,25 @@ describe("SessionSpeedPresenter", () => {
 
 	test("updates only when an assistant response settles, leaving the last settled value during streaming", () => {
 		const host = new FakeHost();
-		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1200 })];
+		host.branch = [canonicalResponse()];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(host.statuses).toHaveLength(1);
 
 		// The next response is still streaming (or has just appeared on the branch);
 		// no settled event has arrived, so nothing is republished.
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			assistantResponse({ output: 100, ttft: 200, duration: 2200 }),
 		];
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(host.statuses).toHaveLength(1);
 
 		// Non-assistant message_end events do not trigger a recompute.
 		presenter.onMessageEnd({ role: "user" });
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(host.statuses).toHaveLength(1);
 
 		// Once the assistant response settles, the weighted value updates:
@@ -365,13 +367,13 @@ describe("SessionSpeedPresenter", () => {
 
 	test("includes a settled Assistant Response that is not yet in the host branch snapshot, without double-counting", () => {
 		const host = new FakeHost();
-		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const first = canonicalResponse();
 		const settled = assistantResponse({ output: 100, ttft: 200, duration: 2200 });
 		host.branch = [first];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		// omp emits message_end before the session manager appends the message to the branch.
 		presenter.onMessageEnd(settled.message);
@@ -386,7 +388,7 @@ describe("SessionSpeedPresenter", () => {
 	test("warns once when composer.bar lacks status and still publishes the status", () => {
 		const host = new FakeHost();
 		host.composerBarHasStatus = false;
-		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1200 })];
+		host.branch = [canonicalResponse()];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
@@ -394,7 +396,10 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.warnings).toHaveLength(1);
 		expect(host.warnings[0]).toContain("composer.bar");
 		expect(host.warnings[0]).toContain("status");
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.warnings[0]).toContain("low-priority fallback");
+		expect(host.warnings[0]).toContain("dropped first");
+		expect(host.warnings[0]).toContain("narrow");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		presenter.onMessageEnd({ role: "assistant" });
 		presenter.onSessionStart();
@@ -418,16 +423,12 @@ describe("SessionSpeedPresenter", () => {
 		const host = new FakeHost();
 		host.mainRunner = false;
 		host.composerBarHasStatus = false;
-		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1200 })];
+		host.branch = [canonicalResponse()];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 		presenter.onMessageEnd({ role: "assistant" });
-		presenter.onSessionSwitch();
-		presenter.onSessionBranch();
-		presenter.onSessionTree();
-		presenter.onSessionClear();
-		presenter.onSessionCompact();
+		presenter.onSessionChanged();
 		presenter.onSessionShutdown();
 		presenter.onAgentViewChanged("sub-1");
 		presenter.onAgentRegistryChanged();
@@ -444,7 +445,7 @@ describe("SessionSpeedPresenter", () => {
 		host.subagents.set(
 			"sub-1",
 			new FakeSubagentSession([
-				assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+				canonicalResponse(),
 				assistantResponse({ output: 20, ttft: 400, duration: 900 }),
 			]),
 		);
@@ -466,29 +467,29 @@ describe("SessionSpeedPresenter", () => {
 
 	test("updates on settled Assistant Responses in the focused subagent and ignores streaming events", () => {
 		const host = new FakeHost();
-		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		const session = new FakeSubagentSession([canonicalResponse()]);
 		host.subagents.set("sub-1", session);
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 		presenter.onAgentViewChanged("sub-1");
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(session.subscribeCount).toBe(1);
 		expect(session.listeners.size).toBe(1);
 		const publishedBeforeStreaming = host.statuses.length;
 
 		// A streaming update arrives while the next response is still incomplete.
 		session.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			assistantResponse({ output: 20, ttft: 400, duration: 900 }),
 		];
 		session.emit({ type: "message_update", message: { role: "assistant" } });
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(host.statuses).toHaveLength(publishedBeforeStreaming);
 
 		// Non-assistant settled messages do not trigger a recompute either.
 		session.emit({ type: "message_end", message: { role: "user" } });
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(host.statuses).toHaveLength(publishedBeforeStreaming);
 
 		// Once the assistant response settles, the subagent status updates.
@@ -499,7 +500,7 @@ describe("SessionSpeedPresenter", () => {
 
 	test("includes a settled Assistant Response not yet in the subagent branch snapshot, without double-counting", () => {
 		const host = new FakeHost();
-		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const first = canonicalResponse();
 		const settled = assistantResponse({ output: 20, ttft: 400, duration: 900 });
 		const session = new FakeSubagentSession([first]);
 		host.subagents.set("sub-1", session);
@@ -507,7 +508,7 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 		presenter.onAgentViewChanged("sub-1");
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		// Subagent session events also arrive before the subagent branch includes the message.
 		session.emit({ type: "message_end", message: settled.message });
@@ -521,24 +522,20 @@ describe("SessionSpeedPresenter", () => {
 	test("suppresses main-session events while focused and republishes main immediately on return", () => {
 		const host = new FakeHost();
 		host.branch = [assistantResponse({ output: 300, ttft: 100, duration: 700 })];
-		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		const session = new FakeSubagentSession([canonicalResponse()]);
 		host.subagents.set("sub-1", session);
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 		presenter.onAgentViewChanged("sub-1");
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		const publishedWhileFocused = host.statuses.length;
 
 		// Main-session events keep arriving while the subagent view is shown.
 		host.branch = [assistantResponse({ output: 50, ttft: 300, duration: 1300 })];
 		presenter.onMessageEnd({ role: "assistant" });
-		presenter.onSessionSwitch();
-		presenter.onSessionBranch();
-		presenter.onSessionTree();
-		presenter.onSessionClear();
-		presenter.onSessionCompact();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		presenter.onSessionChanged();
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(host.statuses).toHaveLength(publishedWhileFocused);
 
 		// Returning to the main session releases the subscription and recomputes immediately.
@@ -554,7 +551,7 @@ describe("SessionSpeedPresenter", () => {
 
 	test("switching focus releases the previous subagent subscription and publishes the new subagent", () => {
 		const host = new FakeHost();
-		const first = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		const first = new FakeSubagentSession([canonicalResponse()]);
 		const second = new FakeSubagentSession([assistantResponse({ output: 50, ttft: 300, duration: 1300 })]);
 		host.subagents.set("sub-1", first);
 		host.subagents.set("sub-2", second);
@@ -562,7 +559,7 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 		presenter.onAgentViewChanged("sub-1");
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 		expect(first.subscribeCount).toBe(1);
 		expect(first.listeners.size).toBe(1);
 
@@ -590,13 +587,13 @@ describe("SessionSpeedPresenter", () => {
 
 	test("session shutdown while focused releases the subagent subscription and clears the status", () => {
 		const host = new FakeHost();
-		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		const session = new FakeSubagentSession([canonicalResponse()]);
 		host.subagents.set("sub-1", session);
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 		presenter.onAgentViewChanged("sub-1");
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		presenter.onSessionShutdown();
 
@@ -619,7 +616,7 @@ describe("SessionSpeedPresenter", () => {
 
 		// The subagent is revived and its live session restores history from its active branch.
 		const revived = new FakeSubagentSession([
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			{ type: "compaction", summary: "compacted" },
 			assistantResponse({ output: 20, ttft: 400, duration: 900 }),
 		]);
@@ -645,31 +642,31 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onAgentViewChanged("reviving-sub");
 		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
 
-		const session = new FakeSubagentSession([assistantResponse({ output: 100, ttft: 200, duration: 1200 })]);
+		const session = new FakeSubagentSession([canonicalResponse()]);
 		host.subagents.set("reviving-sub", session);
 		presenter.onAgentViewChanged("reviving-sub");
 
 		expect(session.subscribeCount).toBe(1);
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 	});
 
 	test("clears the published status on session shutdown", () => {
 		const host = new FakeHost();
-		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1200 })];
+		host.branch = [canonicalResponse()];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		presenter.onSessionShutdown();
 
 		expect(host.currentStatus).toBeUndefined();
-		expect(host.statuses).toEqual(["TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s", undefined]);
+		expect(host.statuses).toEqual([CANONICAL_STATUS, undefined]);
 	});
 
 	test("recomputes from the current active branch snapshot, dropping off-branch responses", () => {
 		const host = new FakeHost();
-		const onBranch = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const onBranch = canonicalResponse();
 		const offBranch = assistantResponse({ output: 20, ttft: 400, duration: 900 });
 		host.branch = [onBranch, offBranch];
 		const presenter = new SessionSpeedPresenter(host);
@@ -683,36 +680,36 @@ describe("SessionSpeedPresenter", () => {
 		host.branch = [onBranch];
 		presenter.onMessageEnd({ role: "assistant" });
 
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 	});
 
 	test("recomputes status immediately after resuming or switching to another session", () => {
 		const host = new FakeHost();
-		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1200 })];
+		host.branch = [canonicalResponse()];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		// Resume another session: 200 tokens over 1.0s decode, 1.4s full duration, 400ms TTFT.
 		host.branch = [assistantResponse({ output: 200, ttft: 400, duration: 1400 })];
-		presenter.onSessionSwitch();
+		presenter.onSessionChanged();
 		expect(host.currentStatus).toBe("TPS 200 tok/s · TTFT 0.4s · E2E 143 tok/s");
 
 		// Switch to a session with a different active branch.
 		host.branch = [assistantResponse({ output: 50, ttft: 300, duration: 1300 })];
-		presenter.onSessionSwitch();
+		presenter.onSessionChanged();
 		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.3s · E2E 38 tok/s");
 
 		// Switching to a new empty session shows placeholders instead of stale numbers.
 		host.branch = [];
-		presenter.onSessionSwitch();
+		presenter.onSessionChanged();
 		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
 	});
 
 	test("recomputes after branching and drops the off-branch response that was switched away from", () => {
 		const host = new FakeHost();
-		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const first = canonicalResponse();
 		const offBranch = assistantResponse({ output: 20, ttft: 400, duration: 900 });
 		host.branch = [first, offBranch];
 		const presenter = new SessionSpeedPresenter(host);
@@ -724,14 +721,14 @@ describe("SessionSpeedPresenter", () => {
 
 		// Branch to a different path: only `first` and the new response remain active.
 		host.branch = [first, assistantResponse({ output: 200, ttft: 400, duration: 1400 })];
-		presenter.onSessionBranch();
+		presenter.onSessionChanged();
 		// 300 tokens / 2.0s decode = 150 TPS; TTFT 300ms → 0.3s; E2E 300 / 2.6s = 115.384… → 115.
 		expect(host.currentStatus).toBe("TPS 150 tok/s · TTFT 0.3s · E2E 115 tok/s");
 	});
 
 	test("recomputes after session tree navigation and drops rewound off-branch responses", () => {
 		const host = new FakeHost();
-		const first = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const first = canonicalResponse();
 		const second = assistantResponse({ output: 200, ttft: 400, duration: 1400 });
 		const third = assistantResponse({ output: 50, ttft: 300, duration: 1300 });
 		host.branch = [first, second, third];
@@ -744,23 +741,23 @@ describe("SessionSpeedPresenter", () => {
 
 		// Navigate the tree to an earlier leaf: the third response is no longer on the active branch.
 		host.branch = [first, second];
-		presenter.onSessionTree();
+		presenter.onSessionChanged();
 		expect(host.currentStatus).toBe("TPS 150 tok/s · TTFT 0.3s · E2E 115 tok/s");
 	});
 
 	test("keeps assistant responses before /clear in the active branch statistics", () => {
 		const host = new FakeHost();
-		const beforeClear = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const beforeClear = canonicalResponse();
 		host.branch = [beforeClear];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		// /clear appends a reset boundary; history before it remains an ancestor on the branch.
 		host.branch = [beforeClear, { type: "reset_boundary" }];
-		presenter.onSessionClear();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		presenter.onSessionChanged();
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		// A new response after /clear accumulates with the retained history.
 		host.branch = [
@@ -775,12 +772,12 @@ describe("SessionSpeedPresenter", () => {
 
 	test("keeps assistant responses before compaction in the active branch statistics", () => {
 		const host = new FakeHost();
-		const beforeCompaction = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
+		const beforeCompaction = canonicalResponse();
 		host.branch = [beforeCompaction];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+		expect(host.currentStatus).toBe(CANONICAL_STATUS);
 
 		// Compaction appends a compaction entry; prior assistant responses remain on the branch.
 		host.branch = [
@@ -788,7 +785,7 @@ describe("SessionSpeedPresenter", () => {
 			{ type: "compaction", summary: "compacted" },
 			assistantResponse({ output: 80, ttft: 400, duration: 1400 }),
 		];
-		presenter.onSessionCompact();
+		presenter.onSessionChanged();
 		// 180 tokens / 2.0s decode = 90 TPS; TTFT 300ms → 0.3s; E2E 180 / 2.6s = 69.230… → 69.
 		expect(host.currentStatus).toBe("TPS 90 tok/s · TTFT 0.3s · E2E 69 tok/s");
 	});
@@ -796,7 +793,7 @@ describe("SessionSpeedPresenter", () => {
 	test("computes Session TTFT across all non-error responses with valid ttft, even without usage or duration", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			// Valid ttft, no usage and no duration.
 			{
 				type: "message",
@@ -809,7 +806,7 @@ describe("SessionSpeedPresenter", () => {
 					role: "assistant",
 					stopReason: "stop",
 					ttft: 600,
-					usage: { input: 10, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 60 },
+					usage: reportedUsage(50, 10),
 				},
 			},
 		];
@@ -825,12 +822,12 @@ describe("SessionSpeedPresenter", () => {
 	test("includes responses with reported usage but zero output tokens in the TPS and E2E sample set", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			canonicalResponse(),
 			assistantResponse({
 				output: 0,
 				ttft: 200,
 				duration: 2200,
-				usage: { input: 50, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 50 },
+				usage: reportedUsage(0),
 			}),
 		];
 		const presenter = new SessionSpeedPresenter(host);
