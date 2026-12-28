@@ -1,4 +1,4 @@
-import { formatSessionSpeedStatus } from "./format";
+import { DISPLAY_MODES, formatSessionSpeedStatus, type DisplayMode } from "./format";
 import {
 	computeSessionMetrics,
 	parseAssistantResponse,
@@ -7,7 +7,7 @@ import {
 	type BranchEntrySnapshot,
 } from "./metrics";
 
-export type { BranchEntrySnapshot };
+export type { BranchEntrySnapshot, DisplayMode };
 
 export const STATUS_KEY = "omp-session-speed";
 export const MISSING_COMPOSER_BAR_WARNING =
@@ -27,9 +27,14 @@ export interface SessionSpeedHost {
 	isMainRunner(): boolean;
 }
 
+function isDisplayMode(value: string): value is DisplayMode {
+	return DISPLAY_MODES.some(mode => mode === value);
+}
+
 export class SessionSpeedPresenter {
 	readonly #host: SessionSpeedHost;
 	#composerBarChecked = false;
+	#displayMode: DisplayMode = "all";
 	#focusedAgentId: string | undefined;
 	#subagentSession: FocusedSubagentSession | undefined;
 	#unsubscribeSubagent: (() => void) | undefined;
@@ -56,6 +61,35 @@ export class SessionSpeedPresenter {
 	onMessageEnd(message: unknown): void {
 		if (!parseAssistantResponse(message)) return;
 		this.#refresh(message);
+	}
+
+	onSpeedCommand(args: string): void {
+		if (!this.#host.isMainRunner()) return;
+		const input = args.trim();
+		let nextMode: DisplayMode;
+		if (input === "") {
+			const currentIndex = DISPLAY_MODES.indexOf(this.#displayMode);
+			nextMode = DISPLAY_MODES[(currentIndex + 1) % DISPLAY_MODES.length]!;
+		} else {
+			const normalized = input.toLowerCase();
+			if (!isDisplayMode(normalized)) {
+				this.#host.warn(
+					`omp-session-speed: Invalid /speed argument "${input}". Valid values: ${DISPLAY_MODES.join(", ")}.`,
+				);
+				return;
+			}
+			nextMode = normalized;
+		}
+		this.#displayMode = nextMode;
+		if (this.#focusedAgentId !== undefined) {
+			if (this.#subagentSession) {
+				this.#publishBranch(this.#subagentSession.getBranch());
+			} else {
+				this.#publishPlaceholder();
+			}
+			return;
+		}
+		this.#publishBranch(this.#host.getBranch());
 	}
 
 	onAgentViewChanged(agentId: string | undefined): void {
@@ -133,10 +167,10 @@ export class SessionSpeedPresenter {
 
 	#publishBranch(branch: readonly BranchEntrySnapshot[], settledMessage?: unknown): void {
 		const metrics = computeSessionMetrics(withSettledAssistantResponse(branch, settledMessage));
-		this.#host.setStatus(formatSessionSpeedStatus(metrics));
+		this.#host.setStatus(formatSessionSpeedStatus(metrics, this.#displayMode));
 	}
 
 	#publishPlaceholder(): void {
-		this.#host.setStatus(formatSessionSpeedStatus(computeSessionMetrics([])));
+		this.#host.setStatus(formatSessionSpeedStatus(computeSessionMetrics([]), this.#displayMode));
 	}
 }
