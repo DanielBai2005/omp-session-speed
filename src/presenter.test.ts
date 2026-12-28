@@ -78,43 +78,46 @@ function assistantResponse(overrides: {
 }
 
 describe("SessionSpeedPresenter", () => {
-	test("publishes TPS — on session start when the active branch is empty", () => {
+	test("publishes placeholders on session start when the active branch is empty", () => {
 		const host = new FakeHost();
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 
-		expect(host.currentStatus).toBe("TPS —");
+		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
 	});
 
-	test("computes Session TPS from one assistant response, including reasoning tokens in output", () => {
+	test("computes full metrics from one assistant response, including reasoning tokens in output", () => {
 		const host = new FakeHost();
 		host.branch = [assistantResponse({ output: 100, reasoningTokens: 40, ttft: 200, duration: 1200 })];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 
-		// 100 output tokens (reasoning included) over 1200 - 200 = 1000ms of decode time.
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		// 100 output tokens (reasoning included) over 1200 - 200 = 1000ms decode;
+		// E2E uses the full 1200ms duration; TTFT is 200ms.
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 	});
 
-	test("aggregates Session TPS by token-weighted decode time, not by averaging per-response TPS", () => {
+	test("aggregates Session TPS and End-to-End TPS by token-weighted duration, not by averaging per-response rates", () => {
 		const host = new FakeHost();
 		host.branch = [
-			// 100 tokens over 1000ms decode = 100 tok/s.
-			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
-			// 20 tokens over 400ms decode = 50 tok/s.
+			// 100 tokens over 1000ms decode / 1300ms full duration.
+			assistantResponse({ output: 100, ttft: 300, duration: 1300 }),
+			// 20 tokens over 400ms decode / 500ms full duration.
 			assistantResponse({ output: 20, ttft: 100, duration: 500 }),
 		];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 
-		// 120 tokens / 1.4s = 85.714… tok/s → 86. An arithmetic mean would be 75.
-		expect(host.currentStatus).toBe("TPS 86 tok/s");
+		// TPS: 120 tokens / 1.4s decode = 85.714… → 86 (arithmetic mean would be 75).
+		// E2E: 120 tokens / 1.8s full duration = 66.666… → 67.
+		// TTFT: (300 + 100) / 2 = 200ms → 0.2s.
+		expect(host.currentStatus).toBe("TPS 86 tok/s · TTFT 0.2s · E2E 67 tok/s");
 	});
 
-	test("excludes responses with stopReason error", () => {
+	test("excludes responses with stopReason error from every metric", () => {
 		const host = new FakeHost();
 		host.branch = [
 			assistantResponse({ output: 100, ttft: 200, duration: 1200, stopReason: "error" }),
@@ -124,11 +127,11 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 
-		// Only the non-error response counts: 20 tokens / 0.4s = 50 tok/s.
-		expect(host.currentStatus).toBe("TPS 50 tok/s");
+		// Only the non-error response counts: 20 / 0.4s = 50 TPS, 20 / 0.5s = 40 E2E.
+		expect(host.currentStatus).toBe("TPS 50 tok/s · TTFT 0.1s · E2E 40 tok/s");
 	});
 
-	test("excludes responses without reported provider usage", () => {
+	test("excludes responses without reported provider usage from TPS and E2E but keeps their TTFT", () => {
 		const host = new FakeHost();
 		host.branch = [
 			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
@@ -154,8 +157,9 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 
-		// Only the response with reported usage counts: 100 tokens / 1.0s = 100 tok/s.
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		// TPS/E2E use only the response with reported usage: 100 / 1.0s = 100 TPS, 100 / 1.2s = 83 E2E.
+		// TTFT is the mean of all valid first-token latencies: 200 / 3 ≈ 67ms → 0.1s.
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.1s · E2E 83 tok/s");
 	});
 
 	test("excludes responses with missing or invalid timing and output tokens", () => {
@@ -184,12 +188,16 @@ describe("SessionSpeedPresenter", () => {
 			assistantResponse({ output: 50, ttft: 0, duration: 0 }),
 			assistantResponse({ output: -10, ttft: 200, duration: 1200 }),
 			assistantResponse({ output: Number.NaN, ttft: 200, duration: 1200 }),
+			assistantResponse({ output: 50, ttft: Number.NaN, duration: 1200 }),
+			assistantResponse({ output: 50, ttft: 200, duration: Number.NaN }),
 		];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		// TPS/E2E use only the fully valid response: 100 / 1.0s = 100 TPS, 100 / 1.2s = 83 E2E.
+		// Valid TTFTs: 200, 200, 0, 200, 200, 200 → mean 166.67ms → 0.2s.
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 	});
 
 	test("ignores non-assistant messages and side-call journal entries", () => {
@@ -243,7 +251,7 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 	});
 
 	test("includes aborted responses that reported valid usage and timing", () => {
@@ -253,20 +261,41 @@ describe("SessionSpeedPresenter", () => {
 
 		presenter.onSessionStart();
 
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 	});
 
-	test("publishes TPS — when no response has positive decode time", () => {
+	test("includes an aborted response without reported usage in TTFT only", () => {
 		const host = new FakeHost();
 		host.branch = [
-			assistantResponse({ output: 100, ttft: 500, duration: 500 }),
-			assistantResponse({ output: 100, ttft: 600, duration: 500 }),
+			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			assistantResponse({
+				output: 0,
+				ttft: 400,
+				duration: 1000,
+				stopReason: "aborted",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+			}),
 		];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
 
-		expect(host.currentStatus).toBe("TPS —");
+		// TTFT mean: (200 + 400) / 2 = 300ms → 0.3s. TPS/E2E only from the first response.
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.3s · E2E 83 tok/s");
+	});
+
+	test("publishes TPS — when total decode time is not positive, while TTFT and E2E remain available", () => {
+		const host = new FakeHost();
+		host.branch = [
+			assistantResponse({ output: 100, ttft: 500, duration: 500 }),
+			assistantResponse({ output: 100, ttft: 700, duration: 500 }),
+		];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		// Both samples have zero decode time, but TTFT mean is 600ms and E2E is 200 / 1.0s.
+		expect(host.currentStatus).toBe("TPS — · TTFT 0.6s · E2E 200 tok/s");
 	});
 
 	test("updates only when an assistant response settles, leaving the last settled value during streaming", () => {
@@ -275,7 +304,7 @@ describe("SessionSpeedPresenter", () => {
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 		expect(host.statuses).toHaveLength(1);
 
 		// The next response is still streaming (or has just appeared on the branch);
@@ -284,18 +313,19 @@ describe("SessionSpeedPresenter", () => {
 			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
 			assistantResponse({ output: 100, ttft: 200, duration: 2200 }),
 		];
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 		expect(host.statuses).toHaveLength(1);
 
 		// Non-assistant message_end events do not trigger a recompute.
 		presenter.onMessageEnd({ role: "user" });
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 		expect(host.statuses).toHaveLength(1);
 
 		// Once the assistant response settles, the weighted value updates:
-		// 200 tokens / 3.0s decode = 66.666… tok/s → 67.
+		// 200 tokens / 3.0s decode = 66.666… TPS → 67;
+		// 200 tokens / 3.4s full duration = 58.823… E2E → 59.
 		presenter.onMessageEnd({ role: "assistant" });
-		expect(host.currentStatus).toBe("TPS 67 tok/s");
+		expect(host.currentStatus).toBe("TPS 67 tok/s · TTFT 0.2s · E2E 59 tok/s");
 		expect(host.statuses).toHaveLength(2);
 	});
 
@@ -310,7 +340,7 @@ describe("SessionSpeedPresenter", () => {
 		expect(host.warnings).toHaveLength(1);
 		expect(host.warnings[0]).toContain("composer.bar");
 		expect(host.warnings[0]).toContain("status");
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 
 		presenter.onMessageEnd({ role: "assistant" });
 		presenter.onSessionStart();
@@ -327,7 +357,7 @@ describe("SessionSpeedPresenter", () => {
 		presenter.onSessionStart();
 
 		expect(host.warnings).toEqual([]);
-		expect(host.currentStatus).toBe("TPS —");
+		expect(host.currentStatus).toBe("TPS — · TTFT — · E2E —");
 	});
 
 	test("does nothing when running in a subagent extension runner", () => {
@@ -352,28 +382,157 @@ describe("SessionSpeedPresenter", () => {
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
 
 		presenter.onSessionShutdown();
 
 		expect(host.currentStatus).toBeUndefined();
-		expect(host.statuses).toEqual(["TPS 100 tok/s", undefined]);
+		expect(host.statuses).toEqual(["TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s", undefined]);
 	});
 
 	test("recomputes from the current active branch snapshot, dropping off-branch responses", () => {
 		const host = new FakeHost();
 		const onBranch = assistantResponse({ output: 100, ttft: 200, duration: 1200 });
-		const offBranch = assistantResponse({ output: 20, ttft: 100, duration: 500 });
+		const offBranch = assistantResponse({ output: 20, ttft: 400, duration: 900 });
 		host.branch = [onBranch, offBranch];
 		const presenter = new SessionSpeedPresenter(host);
 
 		presenter.onSessionStart();
-		expect(host.currentStatus).toBe("TPS 86 tok/s");
+		// 120 tokens / 1.5s decode = 80 TPS; TTFT (200 + 400) / 2 = 300ms → 0.3s;
+		// E2E 120 / 2.1s = 57.142… → 57.
+		expect(host.currentStatus).toBe("TPS 80 tok/s · TTFT 0.3s · E2E 57 tok/s");
 
 		// The second response is no longer on the active branch.
 		host.branch = [onBranch];
 		presenter.onMessageEnd({ role: "assistant" });
 
-		expect(host.currentStatus).toBe("TPS 100 tok/s");
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.2s · E2E 83 tok/s");
+	});
+
+	test("computes Session TTFT across all non-error responses with valid ttft, even without usage or duration", () => {
+		const host = new FakeHost();
+		host.branch = [
+			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			// Valid ttft, no usage and no duration.
+			{
+				type: "message",
+				message: { role: "assistant", stopReason: "stop", ttft: 400 },
+			},
+			// Valid ttft and reported usage, but no duration.
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					stopReason: "stop",
+					ttft: 600,
+					usage: { input: 10, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 60 },
+				},
+			},
+		];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		// TTFT mean: (200 + 400 + 600) / 3 = 400ms → 0.4s.
+		// TPS/E2E use only the fully valid first response: 100 / 1.0s, 100 / 1.2s.
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 0.4s · E2E 83 tok/s");
+	});
+
+	test("includes responses with reported usage but zero output tokens in the TPS and E2E sample set", () => {
+		const host = new FakeHost();
+		host.branch = [
+			assistantResponse({ output: 100, ttft: 200, duration: 1200 }),
+			assistantResponse({
+				output: 0,
+				ttft: 200,
+				duration: 2200,
+				usage: { input: 50, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 50 },
+			}),
+		];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		// 100 tokens / 3.0s decode = 33.333… → 33; 100 / 3.4s full duration = 29.411… → 29.
+		expect(host.currentStatus).toBe("TPS 33 tok/s · TTFT 0.2s · E2E 29 tok/s");
+	});
+
+	test("renders each missing metric individually as a placeholder", () => {
+		const host = new FakeHost();
+		host.branch = [
+			// Valid TTFT only: no usage and no duration, so TPS and E2E are unavailable.
+			{ type: "message", message: { role: "assistant", stopReason: "stop", ttft: 400 } },
+		];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		expect(host.currentStatus).toBe("TPS — · TTFT 0.4s · E2E —");
+	});
+
+	test("formats TPS and E2E below 10 with one decimal", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 5, ttft: 200, duration: 1200 })];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		// TPS: 5 / 1.0s = 5.0; E2E: 5 / 1.2s = 4.166… → 4.2.
+		expect(host.currentStatus).toBe("TPS 5.0 tok/s · TTFT 0.2s · E2E 4.2 tok/s");
+	});
+
+	test("formats TPS and E2E at 10 or above as rounded whole numbers", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 100, ttft: 200, duration: 1300 })];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		// TPS: 100 / 1.1s = 90.909… → 91; E2E: 100 / 1.3s = 76.923… → 77.
+		expect(host.currentStatus).toBe("TPS 91 tok/s · TTFT 0.2s · E2E 77 tok/s");
+	});
+
+	test("formats exactly 10 as a whole number, not with a decimal", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 10, ttft: 0, duration: 1000 })];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		expect(host.currentStatus).toBe("TPS 10 tok/s · TTFT 0.0s · E2E 10 tok/s");
+	});
+
+	test("formats TTFT below 60 seconds with one decimal and an s suffix", () => {
+		const host = new FakeHost();
+		host.branch = [assistantResponse({ output: 10, ttft: 59900, duration: 60000 })];
+		const presenter = new SessionSpeedPresenter(host);
+
+		presenter.onSessionStart();
+
+		// TPS: 10 / 0.1s decode = 100; E2E: 10 / 60s = 0.166… → 0.2.
+		expect(host.currentStatus).toBe("TPS 100 tok/s · TTFT 59.9s · E2E 0.2 tok/s");
+	});
+
+	test("formats TTFT at or above 60 seconds as XmYs", () => {
+		const cases = [
+			// 60000ms → 1m0s; TPS 100 / 6s = 16.666… → 17; E2E 100 / 66s = 1.515… → 1.5.
+			{ ttft: 60000, duration: 66000, expected: "TPS 17 tok/s · TTFT 1m0s · E2E 1.5 tok/s" },
+			// 65000ms → 1m5s; TPS 100 / 1s = 100; E2E 100 / 66s = 1.515… → 1.5.
+			{ ttft: 65000, duration: 66000, expected: "TPS 100 tok/s · TTFT 1m5s · E2E 1.5 tok/s" },
+			// 125000ms → 2m5s; TPS 100 / 1s = 100; E2E 100 / 126s = 0.793… → 0.8.
+			{ ttft: 125000, duration: 126000, expected: "TPS 100 tok/s · TTFT 2m5s · E2E 0.8 tok/s" },
+			// 60500ms rounds to 61 whole seconds → 1m1s; E2E 100 / 61.5s = 1.626… → 1.6.
+			{ ttft: 60500, duration: 61500, expected: "TPS 100 tok/s · TTFT 1m1s · E2E 1.6 tok/s" },
+		];
+
+		for (const { ttft, duration, expected } of cases) {
+			const host = new FakeHost();
+			host.branch = [assistantResponse({ output: 100, ttft, duration })];
+			const presenter = new SessionSpeedPresenter(host);
+
+			presenter.onSessionStart();
+
+			expect(host.currentStatus).toBe(expected);
+		}
 	});
 });

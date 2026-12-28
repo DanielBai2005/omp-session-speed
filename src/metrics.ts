@@ -5,6 +5,8 @@ export interface BranchEntrySnapshot {
 
 export interface SessionSpeedMetrics {
 	sessionTps: number | null;
+	sessionTtft: number | null;
+	endToEndTps: number | null;
 }
 
 interface AssistantMessageSnapshot {
@@ -49,13 +51,23 @@ function readUsage(value: unknown): UsageSnapshot | undefined {
 }
 
 export function computeSessionMetrics(entries: readonly BranchEntrySnapshot[]): SessionSpeedMetrics {
+	let ttftSumMs = 0;
+	let ttftCount = 0;
 	let outputTokens = 0;
 	let decodeMs = 0;
+	let durationMs = 0;
 
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
 		const message = readAssistantMessage(entry.message);
 		if (!message || message.stopReason === "error") continue;
+
+		const ttft = finiteNumber(message.ttft);
+		const hasTtft = ttft !== null && ttft >= 0;
+		if (hasTtft) {
+			ttftSumMs += ttft;
+			ttftCount += 1;
+		}
 
 		const usage = readUsage(message.usage);
 		if (!usage) continue;
@@ -71,14 +83,18 @@ export function computeSessionMetrics(entries: readonly BranchEntrySnapshot[]): 
 		const output = finiteNumber(usage.output);
 		if (output === null || output < 0) continue;
 
-		const ttft = finiteNumber(message.ttft);
-		if (ttft === null || ttft < 0) continue;
+		if (!hasTtft) continue;
 		const duration = finiteNumber(message.duration);
 		if (duration === null || duration <= 0) continue;
 
 		outputTokens += output;
 		decodeMs += Math.max(0, duration - ttft);
+		durationMs += duration;
 	}
 
-	return { sessionTps: decodeMs > 0 ? outputTokens / (decodeMs / 1000) : null };
+	return {
+		sessionTps: decodeMs > 0 ? outputTokens / (decodeMs / 1000) : null,
+		sessionTtft: ttftCount > 0 ? ttftSumMs / ttftCount : null,
+		endToEndTps: durationMs > 0 ? outputTokens / (durationMs / 1000) : null,
+	};
 }
